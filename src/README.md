@@ -13029,8 +13029,13 @@ if [ "${1:-}" = "--check" ]; then
   CHECK_ONLY=1
 fi
 
+APT_UPDATED=0
 APT_UPDATE_FAILED=0
 run_apt_update() {
+  if [ "$APT_UPDATED" -eq 1 ]; then
+    return
+  fi
+  APT_UPDATED=1
   if ! sudo apt-get update; then
     APT_UPDATE_FAILED=1
     echo ""
@@ -13055,8 +13060,13 @@ fi
 REQUIRED_APT_PACKAGES=(
   build-essential
   cmake
+  curl
   git
+  psmisc
   python3-pip
+  python3-numpy
+  python3-scipy
+  python3-yaml
   python3-colcon-common-extensions
   python3-rosdep
   ros-humble-desktop
@@ -13067,9 +13077,12 @@ REQUIRED_APT_PACKAGES=(
   ros-humble-ros2-control
   ros-humble-ros2-controllers
   ros-humble-gazebo-ros2-control
+  ros-humble-ign-ros2-control
+  ros-humble-gz-ros2-control
   ros-humble-xacro
   ros-humble-robot-state-publisher
   ros-humble-joint-state-publisher
+  ros-humble-joint-state-publisher-gui
   ros-humble-urdfdom
   ros-humble-twist-mux
   ros-humble-joy
@@ -13077,6 +13090,7 @@ REQUIRED_APT_PACKAGES=(
   ros-humble-teleop-twist-keyboard
   ros-humble-navigation2
   ros-humble-nav2-bringup
+  ros-humble-nav2-simple-commander
   ros-humble-nav2-map-server
   ros-humble-nav2-amcl
   ros-humble-nav2-controller
@@ -13090,6 +13104,12 @@ REQUIRED_APT_PACKAGES=(
   ros-humble-behaviortree-cpp-v3
   ros-humble-tf2-tools
   ros-humble-tf-transformations
+  ros-humble-rmw-cyclonedds-cpp
+)
+
+# Optional real-hardware packages (installed when missing, non-blocking for --check builds)
+OPTIONAL_HARDWARE_APT=(
+  ros-humble-rplidar-ros
 )
 
 MISSING_APT=()
@@ -13143,6 +13163,29 @@ if [ ${#MISSING_APT[@]} -ne 0 ]; then
   fi
 fi
 
+# Upgrade existing TF2, RViz2, and message_filters packages to latest Humble patch
+# (prevents older ros-humble-tf2 BufferCore::addTransformableRequest deadlocks)
+APT_UPGRADE_WARN=0
+run_apt_update
+echo "Upgrading existing ROS 2 TF2, RViz2, and message_filters packages..."
+if ! sudo apt-get install -y --only-upgrade \
+  'ros-humble-tf2*' 'ros-humble-rviz*' ros-humble-message-filters; then
+  APT_UPGRADE_WARN=1
+  echo "[WARNING] Package upgrade check for TF2/RViz2/message_filters reported an error (continuing)."
+  echo "          Retry manually: sudo apt-get update && sudo apt-get install -y --only-upgrade 'ros-humble-tf2*' 'ros-humble-rviz*' ros-humble-message-filters"
+fi
+
+# Install optional hardware sensor driver packages when available (non-fatal)
+for opt_pkg in "${OPTIONAL_HARDWARE_APT[@]}"; do
+  if dpkg -s "$opt_pkg" &>/dev/null; then
+    echo "  [OK] $opt_pkg (optional hardware)"
+  else
+    run_apt_update
+    echo "Installing optional hardware package: $opt_pkg..."
+    sudo apt-get install -y "$opt_pkg" || echo "  [WARNING] Optional package '$opt_pkg' unavailable (only needed for physical RPLiDAR hardware)."
+  fi
+done
+
 FAILED_PY=()
 if [ ${#MISSING_PY_PKGS[@]} -ne 0 ]; then
   echo "Installing missing Python package(s): ${MISSING_PY_PKGS[*]}..."
@@ -13191,7 +13234,7 @@ if [ ${#FAILED_APT[@]} -ne 0 ] || [ ${#FAILED_PY[@]} -ne 0 ]; then
   exit 1
 fi
 
-if [ "$ROSDEP_WARN" -eq 1 ] || [ "$APT_UPDATE_FAILED" -eq 1 ]; then
+if [ "$ROSDEP_WARN" -eq 1 ] || [ "$APT_UPDATE_FAILED" -eq 1 ] || [ "$APT_UPGRADE_WARN" -eq 1 ]; then
   echo "✅ Required packages are installed (with non-fatal warnings above)."
 else
   echo "✅ All dependencies installed successfully!"
@@ -13846,6 +13889,25 @@ This master troubleshooting guide addresses the most common real-world errors, r
   ```bash
   ros2 run tf2_ros static_transform_publisher --x 0.15 --y 0.0 --z 0.12 --yaw 0 --pitch 0 --roll 0 --frame-id base_footprint --child-frame-id lidar_link
   ```
+
+---
+
+#### Issue 17: Laptop GPU, Ubuntu Wayland, or NVIDIA Secure Boot MOK Errors Crashing `rviz2`
+* **Symptoms**: `rviz2` crashes at startup or during rendering with Ogre / Mesa GLSL / OpenGL errors (such as `libGL error` or Qt Wayland surface failures).
+* **Root Cause**:
+  1. Running Ubuntu on a **Wayland** display session instead of X11 (Qt/Ogre rendering issues in Humble `rviz2`).
+  2. Missing proprietary NVIDIA kernel modules, or third-party/manually built `.ko` modules rejected by **UEFI Secure Boot** (MOK signature mismatch) causing fallback to broken Mesa software rendering.
+* **Detailed Diagnosis & Step-by-Step Fixes**:
+  1. Switch to an **Ubuntu on X11** login session (gear icon on the Ubuntu login screen) and ensure Qt uses X11:
+     ```bash
+     export QT_QPA_PLATFORM=xcb
+     ```
+  2. If Secure Boot is enabled on an NVIDIA laptop, install Ubuntu's **Canonical-signed** HWE driver module package matching your installed driver series (for example, `550`):
+     ```bash
+     sudo apt-get update
+     sudo apt-get install -y linux-modules-nvidia-550-generic-hwe-22.04
+     ```
+     *(Replace `550` with your active driver branch shown by `apt search nvidia-driver-` or `ubuntu-drivers devices`, then reboot and verify with `nvidia-smi`.)*
 
 ---
 

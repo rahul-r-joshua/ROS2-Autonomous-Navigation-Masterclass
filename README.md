@@ -1199,6 +1199,7 @@ python3 Scripts/verify_all_milestones.py
 | **3** | **How to test custom A\* planner and Pure Pursuit controller interactively?** | Direct Action testing bridge. | Run `ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath` and click **2D Goal Pose** in RViz2. |
 | **4** | **Serial permission denied on physical hardware (`/dev/ttyUSB0`)?** | User not in Linux `dialout` group. | `sudo usermod -a -G dialout $USER && newgrp dialout`. |
 | **5** | **Zombie simulator processes blocking new launch?** | Background `gzserver` or FastDDS shared memory conflict. | `killall -9 gzserver gzclient rviz2 ruby 2>/dev/null || true && ros2 daemon stop`. |
+| **6** | **`rviz2` crashes with Ogre/Mesa errors on a laptop GPU?** | Ubuntu Wayland session, or NVIDIA driver missing / blocked by Secure Boot MOK signing. | Log into an **Ubuntu on X11** session (`export QT_QPA_PLATFORM=xcb`) and install Canonical's signed driver package (`sudo apt install -y linux-modules-nvidia-<ver>-generic-hwe-22.04`) when Secure Boot is enabled. |
 
 ---
 
