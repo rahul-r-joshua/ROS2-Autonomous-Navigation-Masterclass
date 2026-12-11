@@ -16,8 +16,11 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 import sys
 import time
 import math
+import signal
+import threading
 import rclpy
-from geometry_msgs.msg import PoseStamped
+from rclpy.signals import SignalHandlerOptions
+from geometry_msgs.msg import PoseStamped, Twist
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 
 
@@ -77,43 +80,86 @@ def create_pose(navigator, x, y, yaw_deg=0.0):
     return pose
 
 
+def _cancel_and_stop(navigator: BasicNavigator, goal_active: bool):
+    """Cancel any active Nav2 patrol task and publish zero velocity cleanly."""
+    if rclpy.ok():
+        if goal_active:
+            try:
+                print("\n🛑 Interrupt received — canceling active patrol goal...")
+                navigator.cancelTask()
+            except Exception:
+                pass
+        try:
+            stop_pub = navigator.create_publisher(Twist, '/cmd_vel', 10)
+            stop_pub.publish(Twist())
+            time.sleep(0.05)
+        except Exception:
+            pass
+
+
 def main():
-    rclpy.init()
+    stop_event = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     navigator = BasicNavigator()
+    goal_active = False
 
-    world = get_selected_world()
-    pts = WORLD_PATROL_POINTS[world]
+    def _on_sigint(*_):
+        stop_event.set()
+        raise KeyboardInterrupt
 
-    navigator.waitUntilNav2Active()
+    signal.signal(signal.SIGINT, _on_sigint)
 
-    patrol_points = [create_pose(navigator, x, y, yaw) for (x, y, yaw) in pts]
+    try:
+        world = get_selected_world()
+        pts = WORLD_PATROL_POINTS[world]
 
-    lap = 0
-    while rclpy.ok():
-        lap += 1
-        print(f"\n🔄 [World: {world}] Starting Continuous Patrol Lap #{lap}...")
-        for pt_idx, pt in enumerate(patrol_points):
-            coords = pts[pt_idx]
-            print(f"\n🎯 [Lap #{lap}] Waypoint {pt_idx + 1}/{len(patrol_points)}: Heading to (x={coords[0]}, y={coords[1]})...")
-            navigator.goToPose(pt)
-            i = 0
-            while not navigator.isTaskComplete():
-                i += 1
-                feedback = navigator.getFeedback()
-                if feedback and i % 5 == 0:
-                    dx = coords[0] - feedback.current_pose.pose.position.x
-                    dy = coords[1] - feedback.current_pose.pose.position.y
-                    print(f"  Distance remaining: {math.hypot(dx, dy):.2f} m")
-                time.sleep(0.5)
+        navigator.waitUntilNav2Active()
 
-            result = navigator.getResult()
-            if result != TaskResult.SUCCEEDED:
-                print(f"⚠️ Waypoint {pt_idx + 1} reached with status: {result}")
-            else:
-                print(f"✅ Waypoint {pt_idx + 1} reached successfully!")
-            time.sleep(0.5)
+        patrol_points = [create_pose(navigator, x, y, yaw) for (x, y, yaw) in pts]
 
-    rclpy.shutdown()
+        lap = 0
+        while rclpy.ok() and not stop_event.is_set():
+            lap += 1
+            print(f"\n🔄 [World: {world}] Starting Continuous Patrol Lap #{lap}...")
+            for pt_idx, pt in enumerate(patrol_points):
+                if stop_event.is_set() or not rclpy.ok():
+                    break
+                coords = pts[pt_idx]
+                print(f"\n🎯 [Lap #{lap}] Waypoint {pt_idx + 1}/{len(patrol_points)}: Heading to (x={coords[0]}, y={coords[1]})...")
+                navigator.goToPose(pt)
+                goal_active = True
+                i = 0
+                while rclpy.ok() and not stop_event.is_set() and not navigator.isTaskComplete():
+                    i += 1
+                    feedback = navigator.getFeedback()
+                    if feedback and i % 5 == 0:
+                        dx = coords[0] - feedback.current_pose.pose.position.x
+                        dy = coords[1] - feedback.current_pose.pose.position.y
+                        print(f"  Distance remaining: {math.hypot(dx, dy):.2f} m")
+                    stop_event.wait(0.5)
+
+                if stop_event.is_set() or not rclpy.ok():
+                    break
+
+                goal_active = False
+                result = navigator.getResult()
+                if result != TaskResult.SUCCEEDED:
+                    print(f"⚠️ Waypoint {pt_idx + 1} reached with status: {result}")
+                else:
+                    print(f"✅ Waypoint {pt_idx + 1} reached successfully!")
+                stop_event.wait(0.5)
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        _cancel_and_stop(navigator, goal_active)
+        try:
+            navigator.destroy_node()
+        except Exception:
+            pass
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

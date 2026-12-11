@@ -16,6 +16,7 @@ Publishes initial pose estimate to /initialpose for AMCL particle filter bootstr
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from geometry_msgs.msg import PoseWithCovarianceStamped
 import math
 
@@ -87,13 +88,12 @@ def main(args=None):
     node = AutoInitialPose()
     try:
         rclpy.spin(node)
-    except SystemExit:
-        pass
-    except KeyboardInterrupt:
+    except (SystemExit, KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

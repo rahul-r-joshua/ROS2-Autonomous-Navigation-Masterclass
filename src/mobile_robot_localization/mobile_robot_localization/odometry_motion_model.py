@@ -19,6 +19,7 @@ from math import sin, cos, atan2, sqrt, fabs, pi
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from geometry_msgs.msg import Pose, PoseArray
 from nav_msgs.msg import Odometry
 from tf_transformations import quaternion_from_euler, euler_from_quaternion
@@ -139,8 +140,14 @@ class OdometryMotionModel(Node):
 def main():
     rclpy.init()
     node = OdometryMotionModel()
-    rclpy.spin(node)
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

@@ -48,7 +48,9 @@ def generate_launch_description():
         name='rviz2',
         output='screen',
         arguments=['-d', rviz_config],
-        parameters=[{'use_sim_time': use_sim_time}]
+        parameters=[{'use_sim_time': use_sim_time}],
+        sigterm_timeout='2',
+        sigkill_timeout='2'
     )
 
     return LaunchDescription([

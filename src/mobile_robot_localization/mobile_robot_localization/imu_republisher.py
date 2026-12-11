@@ -14,6 +14,7 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 """
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 import time
 from sensor_msgs.msg import Imu
 
@@ -51,8 +52,14 @@ def main():
 
     imu_pub = node.create_publisher(Imu, "imu_ekf", 10)
     imu_sub_ = node.create_subscription(Imu, "/imu/data", imuCallback, 10)
-    rclpy.spin(node)
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

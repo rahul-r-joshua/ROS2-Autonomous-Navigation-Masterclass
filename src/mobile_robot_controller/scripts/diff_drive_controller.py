@@ -19,8 +19,12 @@ This node performs:
 """
 
 import math
+import signal
+import threading
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from rclpy.duration import Duration
 
@@ -393,13 +397,27 @@ class DiffDriveController(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    stop_event = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop_event.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = DiffDriveController()
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
-    except Exception:
+        while rclpy.ok() and not stop_event.is_set():
+            executor.spin_once(timeout_sec=0.1)
+    except (KeyboardInterrupt, Exception):
         pass
     finally:
+        if rclpy.ok():
+            try:
+                node.wheel_cmd_gazebo_pub.publish(Float64MultiArray(data=[0.0, 0.0, 0.0, 0.0]))
+                node.wheel_cmd_pub.publish(Float32MultiArray(data=[0.0, 0.0]))
+            except Exception:
+                pass
+        executor.shutdown()
         try:
             node.destroy_node()
         except Exception:

@@ -16,8 +16,11 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 import sys
 import time
 import math
+import signal
+import threading
 import rclpy
-from geometry_msgs.msg import PoseStamped
+from rclpy.signals import SignalHandlerOptions
+from geometry_msgs.msg import PoseStamped, Twist
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 
 
@@ -74,45 +77,84 @@ def create_pose(navigator, x, y, yaw_deg=0.0):
     return pose
 
 
+def _cancel_and_stop(navigator: BasicNavigator, goal_active: bool):
+    """Cancel any active Nav2 waypoint task and publish zero velocity cleanly."""
+    if rclpy.ok():
+        if goal_active:
+            try:
+                print("\n🛑 Interrupt received — canceling active waypoint patrol...")
+                navigator.cancelTask()
+            except Exception:
+                pass
+        try:
+            stop_pub = navigator.create_publisher(Twist, '/cmd_vel', 10)
+            stop_pub.publish(Twist())
+            time.sleep(0.05)
+        except Exception:
+            pass
+
+
 def main():
-    rclpy.init()
+    stop_event = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     navigator = BasicNavigator()
+    goal_active = False
 
-    world = get_selected_world()
-    pts = WORLD_WAYPOINTS[world]
+    def _on_sigint(*_):
+        stop_event.set()
+        raise KeyboardInterrupt
 
-    # Wait for Nav2 to activate
-    navigator.waitUntilNav2Active()
+    signal.signal(signal.SIGINT, _on_sigint)
 
-    waypoints = [create_pose(navigator, x, y, yaw) for (x, y, yaw) in pts]
+    try:
+        world = get_selected_world()
+        pts = WORLD_WAYPOINTS[world]
 
-    print(f"🚀 [World: {world}] Dispatching Waypoint Patrol Mission ({len(waypoints)} waypoints)...")
-    navigator.followWaypoints(waypoints)
+        # Wait for Nav2 to activate
+        navigator.waitUntilNav2Active()
 
-    current_wp = -1
-    while not navigator.isTaskComplete():
-        feedback = navigator.getFeedback()
-        if feedback:
-            if feedback.current_waypoint != current_wp:
-                if current_wp >= 0:
-                    print(f"  ✅ Reached Waypoint {current_wp + 1}/{len(waypoints)}! Transitioning to next...")
-                current_wp = feedback.current_waypoint
-                target = pts[current_wp]
-                print(f"📍 Waypoint {current_wp + 1}/{len(waypoints)}: Navigating to (x={target[0]}, y={target[1]})...")
-        time.sleep(0.5)
+        waypoints = [create_pose(navigator, x, y, yaw) for (x, y, yaw) in pts]
 
-    if current_wp >= 0:
-        print(f"  ✅ Reached Waypoint {current_wp + 1}/{len(waypoints)}!")
+        print(f"🚀 [World: {world}] Dispatching Waypoint Patrol Mission ({len(waypoints)} waypoints)...")
+        navigator.followWaypoints(waypoints)
+        goal_active = True
 
-    result = navigator.getResult()
-    if result == TaskResult.SUCCEEDED:
-        print("✅ Waypoint Patrol Mission Completed Successfully!")
-    elif result == TaskResult.CANCELED:
-        print("⚠️ Waypoint Patrol Mission was Canceled.")
-    elif result == TaskResult.FAILED:
-        print("❌ Waypoint Patrol Mission Failed.")
+        current_wp = -1
+        while rclpy.ok() and not stop_event.is_set() and not navigator.isTaskComplete():
+            feedback = navigator.getFeedback()
+            if feedback:
+                if feedback.current_waypoint != current_wp:
+                    if current_wp >= 0:
+                        print(f"  ✅ Reached Waypoint {current_wp + 1}/{len(waypoints)}! Transitioning to next...")
+                    current_wp = feedback.current_waypoint
+                    target = pts[current_wp]
+                    print(f"📍 Waypoint {current_wp + 1}/{len(waypoints)}: Navigating to (x={target[0]}, y={target[1]})...")
+            stop_event.wait(0.5)
 
-    rclpy.shutdown()
+        if not stop_event.is_set() and rclpy.ok():
+            goal_active = False
+            if current_wp >= 0:
+                print(f"  ✅ Reached Waypoint {current_wp + 1}/{len(waypoints)}!")
+
+            result = navigator.getResult()
+            if result == TaskResult.SUCCEEDED:
+                print("✅ Waypoint Patrol Mission Completed Successfully!")
+            elif result == TaskResult.CANCELED:
+                print("⚠️ Waypoint Patrol Mission was Canceled.")
+            elif result == TaskResult.FAILED:
+                print("❌ Waypoint Patrol Mission Failed.")
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        _cancel_and_stop(navigator, goal_active)
+        try:
+            navigator.destroy_node()
+        except Exception:
+            pass
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

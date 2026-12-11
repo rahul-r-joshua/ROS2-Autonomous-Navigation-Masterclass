@@ -129,7 +129,9 @@ def launch_setup(context, *args, **kwargs):
             parameters=[{
                 'use_sim_time': use_sim_time,
                 'robot_description': robot_description
-            }]
+            }],
+            sigterm_timeout='2',
+            sigkill_timeout='2'
         )
     )
 

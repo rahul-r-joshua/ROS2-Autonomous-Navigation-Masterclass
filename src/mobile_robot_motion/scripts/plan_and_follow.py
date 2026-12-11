@@ -19,15 +19,18 @@ bridging /compute_path_to_pose and /follow_path).
 import sys
 import time
 import math
+import signal
 import threading
 import rclpy
 from rclpy.node import Node
 from rclpy.action import ActionClient
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 import rclpy.time
 from rclpy.duration import Duration
 from tf2_ros import Buffer, TransformListener
 
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Path
 from nav2_msgs.action import ComputePathToPose, FollowPath
 
@@ -79,17 +82,21 @@ class PlanAndFollowClient(Node):
         )
 
     def wait_for_future(self, future, timeout_sec=None):
+        stop_event = getattr(self, "stop_event", None)
+        start = time.time()
         if self.is_interactive:
-            # When running interactively in rclpy.spin(), wait asynchronously without blocking executor
-            start = time.time()
-            while not future.done() and rclpy.ok():
+            # When running interactively in spin loop, wait asynchronously without blocking executor
+            while not future.done() and rclpy.ok() and not (stop_event and stop_event.is_set()):
                 if timeout_sec and (time.time() - start) > timeout_sec:
                     return False
                 time.sleep(0.02)
             return future.done()
         else:
-            # Standalone one-shot CLI mode, no background spin()
-            rclpy.spin_until_future_complete(self, future, timeout_sec=timeout_sec)
+            # Standalone one-shot CLI mode: pump spin_once in short slices so Ctrl+C stops cleanly
+            while not future.done() and rclpy.ok() and not (stop_event and stop_event.is_set()):
+                if timeout_sec and (time.time() - start) > timeout_sec:
+                    return False
+                rclpy.spin_once(self, timeout_sec=0.1)
             return future.done()
 
     def on_rviz_goal_received(self, goal_msg: PoseStamped):
@@ -174,7 +181,11 @@ class PlanAndFollowClient(Node):
 
 
 def main():
-    rclpy.init()
+    stop_event = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop_event.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
 
     planner = "GridBased"
     controller = "PurePursuit"
@@ -190,32 +201,53 @@ def main():
         target_y = float(sys.argv[4])
 
     client = PlanAndFollowClient(planner, controller)
+    client.stop_event = stop_event
+    executor = None
 
-    if target_x is not None and target_y is not None:
-        # One-shot coordinate mode
-        client.is_interactive = False
-        goal_msg = PoseStamped()
-        goal_msg.header.frame_id = "map"
-        goal_msg.pose.position.x = target_x
-        goal_msg.pose.position.y = target_y
-        goal_msg.pose.orientation.w = 1.0
-        client.execute_mission(goal_msg)
-    else:
-        # Interactive 2D Goal Pose mode
-        client.is_interactive = True
-        print("\n=======================================================")
-        print("  Interactive 2D Goal Pose Bridge Active!")
-        print(f"  Planner:    {client.planner_id}")
-        print(f"  Controller: {client.controller_id}")
-        print("  Click and drag '2D Goal Pose' in RViz2 to navigate...")
-        print("=======================================================\n")
-        try:
-            rclpy.spin(client)
-        except KeyboardInterrupt:
-            pass
-
-    client.destroy_node()
-    rclpy.shutdown()
+    try:
+        if target_x is not None and target_y is not None:
+            # One-shot coordinate mode
+            client.is_interactive = False
+            goal_msg = PoseStamped()
+            goal_msg.header.frame_id = "map"
+            goal_msg.pose.position.x = target_x
+            goal_msg.pose.position.y = target_y
+            goal_msg.pose.orientation.w = 1.0
+            client.execute_mission(goal_msg)
+        else:
+            # Interactive 2D Goal Pose mode
+            client.is_interactive = True
+            print("\n=======================================================")
+            print("  Interactive 2D Goal Pose Bridge Active!")
+            print(f"  Planner:    {client.planner_id}")
+            print(f"  Controller: {client.controller_id}")
+            print("  Click and drag '2D Goal Pose' in RViz2 to navigate...")
+            print("=======================================================\n")
+            executor = SingleThreadedExecutor()
+            executor.add_node(client)
+            while rclpy.ok() and not stop_event.is_set():
+                executor.spin_once(timeout_sec=0.1)
+    except KeyboardInterrupt:
+        stop_event.set()
+    finally:
+        if rclpy.ok():
+            if client.current_goal_handle is not None:
+                try:
+                    print("\n🛑 Interrupt received — canceling active Nav2 goal...")
+                    client.current_goal_handle.cancel_goal_async()
+                    time.sleep(0.1)
+                except Exception:
+                    pass
+            try:
+                stop_pub = client.create_publisher(Twist, "/cmd_vel", 10)
+                stop_pub.publish(Twist())
+            except Exception:
+                pass
+        if executor is not None:
+            executor.shutdown()
+        client.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

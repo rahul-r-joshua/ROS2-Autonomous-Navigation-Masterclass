@@ -14,8 +14,12 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 """
 
 import math
+import signal
+import threading
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 from geometry_msgs.msg import Twist, PoseStamped
 from nav_msgs.msg import Path
 from tf2_ros import Buffer, TransformListener
@@ -214,11 +218,29 @@ PDMotionPlanner = PDMotion
  
  
 def main(args=None):
-    rclpy.init(args=args)
+    stop_event = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop_event.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     pd_motion = PDMotion()
-    rclpy.spin(pd_motion)
-    pd_motion.destroy_node()
-    rclpy.shutdown()
+    executor = SingleThreadedExecutor()
+    executor.add_node(pd_motion)
+    try:
+        while rclpy.ok() and not stop_event.is_set():
+            executor.spin_once(timeout_sec=0.1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if rclpy.ok():
+            try:
+                pd_motion.cmd_pub.publish(Twist())
+            except Exception:
+                pass
+        executor.shutdown()
+        pd_motion.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

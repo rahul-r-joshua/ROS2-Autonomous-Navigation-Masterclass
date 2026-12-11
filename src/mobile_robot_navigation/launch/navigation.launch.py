@@ -81,7 +81,9 @@ def generate_launch_description():
         name='controller_server',
         output='screen',
         parameters=[configured_params],
-        remappings=remappings
+        remappings=remappings,
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     nav2_planner_server = Node(
@@ -90,7 +92,9 @@ def generate_launch_description():
         name='planner_server',
         output='screen',
         parameters=[configured_params],
-        remappings=remappings
+        remappings=remappings,
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     nav2_behaviors = Node(
@@ -99,7 +103,9 @@ def generate_launch_description():
         name='behavior_server',
         output='screen',
         parameters=[configured_params],
-        remappings=remappings
+        remappings=remappings,
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     nav2_bt_navigator = Node(
@@ -108,7 +114,9 @@ def generate_launch_description():
         name='bt_navigator',
         output='screen',
         parameters=[configured_params],
-        remappings=remappings
+        remappings=remappings,
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     nav2_waypoint_follower = Node(
@@ -117,7 +125,9 @@ def generate_launch_description():
         name='waypoint_follower',
         output='screen',
         parameters=[configured_params],
-        remappings=remappings
+        remappings=remappings,
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     nav2_lifecycle_manager = Node(
@@ -131,7 +141,9 @@ def generate_launch_description():
             {'node_names': lifecycle_nodes},
             {'bond_timeout': 10.0},
             {'attempt_respawn_reconnection': True}
-        ]
+        ],
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     return LaunchDescription([

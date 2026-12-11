@@ -17,6 +17,7 @@ Relays velocity commands between stamped and unstamped formats:
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from geometry_msgs.msg import Twist, TwistStamped
 
 
@@ -80,12 +81,18 @@ def main(args=None):
     node = TwistRelayNode()
     try:
         rclpy.spin(node)
-    except (KeyboardInterrupt, Exception):
+    except (KeyboardInterrupt, ExternalShutdownException, Exception):
         pass
     finally:
-        if rclpy.ok():
+        try:
             node.destroy_node()
-            rclpy.shutdown()
+        except Exception:
+            pass
+        if rclpy.ok():
+            try:
+                rclpy.shutdown()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

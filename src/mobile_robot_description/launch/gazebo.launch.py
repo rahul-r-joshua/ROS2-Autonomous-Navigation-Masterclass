@@ -1,12 +1,32 @@
 #!/usr/bin/env python3
 import os
+import atexit
+import subprocess
+import time
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, DeclareLaunchArgument
+from launch.actions import IncludeLaunchDescription, DeclareLaunchArgument, RegisterEventHandler
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+_shutdown_triggered = False
+
+
+def _on_shutdown(event, context):
+    global _shutdown_triggered
+    _shutdown_triggered = True
+
+
+def _cleanup_gazebo():
+    if not _shutdown_triggered:
+        return
+    for sig in ('-TERM', '-KILL'):
+        for proc in ('gzserver', 'gzclient'):
+            subprocess.run(['pkill', sig, '-x', proc], capture_output=True)
+        time.sleep(0.15)
 
 def generate_launch_description():
     pkg_desc = get_package_share_directory('mobile_robot_description')
@@ -80,8 +100,12 @@ def generate_launch_description():
             '-entity', 'four_wheel_robot',
             '-z', '0.05'
         ],
-        output='screen'
+        output='screen',
+        sigterm_timeout='2',
+        sigkill_timeout='2'
     )
+
+    atexit.register(_cleanup_gazebo)
 
     return LaunchDescription([
         model_arg,
@@ -90,5 +114,6 @@ def generate_launch_description():
         gui_arg,
         robot_state_publisher_node,
         gazebo,
-        spawn_entity
+        spawn_entity,
+        RegisterEventHandler(OnShutdown(on_shutdown=_on_shutdown))
     ])

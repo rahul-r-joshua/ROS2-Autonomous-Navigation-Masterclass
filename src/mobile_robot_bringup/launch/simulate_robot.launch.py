@@ -21,6 +21,9 @@ Staged Timer Execution (prevents race conditions and RViz TF startup errors):
 """
 
 import os
+import atexit
+import subprocess
+import time
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
@@ -28,12 +31,32 @@ from launch.actions import (
     DeclareLaunchArgument,
     TimerAction,
     LogInfo,
-    OpaqueFunction
+    OpaqueFunction,
+    RegisterEventHandler
 )
+from launch.event_handlers import OnShutdown
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+
+_shutdown_triggered = False
+
+
+def _on_shutdown(event, context):
+    global _shutdown_triggered
+    _shutdown_triggered = True
+
+
+def _cleanup_simulation():
+    if not _shutdown_triggered:
+        return
+    for sig in ('-TERM', '-KILL'):
+        for proc in ('gzserver', 'gzclient', 'parameter_bridge'):
+            subprocess.run(['pkill', sig, '-x', proc], capture_output=True)
+        for pattern in ('ign gazebo', 'gz sim', 'ign_gazebo', 'ruby.*ign', 'ruby.*gz'):
+            subprocess.run(['pkill', sig, '-f', pattern], capture_output=True)
+        time.sleep(0.15)
 
 
 def launch_setup(context, *args, **kwargs):
@@ -219,7 +242,9 @@ def launch_setup(context, *args, **kwargs):
         output='screen',
         arguments=['-d', rviz_config_path],
         parameters=[{'use_sim_time': True}],
-        condition=IfCondition(LaunchConfiguration('use_rviz'))
+        condition=IfCondition(LaunchConfiguration('use_rviz')),
+        sigterm_timeout='2',
+        sigkill_timeout='2'
     )
 
     stage5_rviz = TimerAction(
@@ -307,6 +332,8 @@ def generate_launch_description():
         description='Set to false to run Gazebo in headless mode'
     )
 
+    atexit.register(_cleanup_simulation)
+
     return LaunchDescription([
         use_sim_time_arg,
         world_arg,
@@ -320,5 +347,6 @@ def generate_launch_description():
         use_rviz_arg,
         rviz_config_arg,
         gui_arg,
-        OpaqueFunction(function=launch_setup)
+        OpaqueFunction(function=launch_setup),
+        RegisterEventHandler(OnShutdown(on_shutdown=_on_shutdown))
     ])

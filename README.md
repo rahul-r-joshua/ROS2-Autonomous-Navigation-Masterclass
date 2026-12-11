@@ -2,6 +2,7 @@
 
 > A complete, production-grade ROS 2 Humble curriculum and 4-wheel autonomous mobile robot (AMR) navigation capstone system, engineered side-by-side in both Python (`rclpy`) and Modern C++ (`rclcpp`). Features full Nav2 integration, custom C++ pluginlib Global Planners (A\* & Dijkstra), custom C++ Local Controllers (Pure Pursuit & PD Motion), multi-sensor EKF fusion (Wheel Odometry, 6-DOF IMU, 2D LiDAR), AMCL probabilistic localization, 3 Gazebo simulation environments (`nav_challenge`, `maze_world`, `obstacle_world`), active LiDAR safety zones, velocity multiplexing (`twist_mux`), programmatic autonomous missions, and physical Raspberry Pi hardware deployment.
 
+<a id="simulation-visualizer" name="simulation-visualizer"></a>
 <div align="center">
   <img src="./assets/simulation_demo.svg" alt="ROS 2 Autonomous Navigation & Active LiDAR Safety Zones Visualizer" width="100%"/>
 </div>
@@ -14,17 +15,17 @@
 # 1. Clone & enter workspace
 git clone https://github.com/rahul-r-joshua/ROS2-Autonomous-Navigation-Masterclass.git ~/ros2_autonomous_navigation_ws && cd ~/ros2_autonomous_navigation_ws
 
-# 2. Install dependencies & configure environment
-bash Scripts/install_dependencies.sh && source Scripts/setup_environment.sh
+# 2. Install dependencies & build workspace (capped at 2 parallel workers for safe RAM usage)
+bash Scripts/install_dependencies.sh && bash Scripts/build_all.sh
 
-# 3. Build workspace
-bash Scripts/build_all.sh
+# 3. Configure environment & source install/setup.bash
+source Scripts/setup_environment.sh
 
 # 4. Run automated 62-tier verification suite (100% pass guarantee)
 python3 Scripts/verify_all_milestones.py
 
 # 5. Launch Master All-in-One Autonomous Bringup (Simulation + Localization + Nav2 + RViz2)
-source install/setup.bash && ros2 launch mobile_robot_bringup autonomous_navigation.launch.py world:=nav_challenge
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py world:=nav_challenge
 ```
 
 ---
@@ -89,7 +90,7 @@ This repository provides an industrial-grade, end-to-end autonomous navigation c
 ros2_autonomous_navigation_ws/
 ├── Scripts/                                     # Master Workspace Automation Suite
 │   ├── install_dependencies.sh                  # Installs ROS 2 Humble, Nav2, Gazebo, and system pkgs
-│   ├── setup_environment.sh                     # Sets ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=1, sources env
+│   ├── setup_environment.sh                     # Sets ROS_DOMAIN_ID=30, ROS_LOCALHOST_ONLY=0, sources env
 │   ├── build_all.sh                             # Topological colcon symlink build
 │   ├── clean_build.sh                           # Clean purge (build/install/log) and complete rebuild
 │   └── verify_all_milestones.py                 # Automated 62-tier verification suite (100% pass)
@@ -142,16 +143,30 @@ chmod +x Scripts/*.sh Scripts/*.py
 bash Scripts/install_dependencies.sh
 ```
 
-### 4️⃣ Configure Environment:
+### 4️⃣ Compile the Workspace:
+```bash
+bash Scripts/build_all.sh
+```
+
+### 5️⃣ Configure & Source Environment:
 ```bash
 source Scripts/setup_environment.sh
 ```
-
-### 5️⃣ Compile the Workspace:
-```bash
-bash Scripts/build_all.sh
-source install/setup.bash
-```
+> [!NOTE]
+> `source Scripts/setup_environment.sh` automatically sources `/opt/ros/humble/setup.bash`, exports `ROS_DOMAIN_ID=30` (`ROS_LOCALHOST_ONLY=0`), and sources `~/ros2_autonomous_navigation_ws/install/setup.bash` — so build the workspace in Step 4 **before** sourcing it in Step 5 (if you run `setup_environment.sh` again in every new terminal, you do not need a separate `source install/setup.bash`).
+> [!TIP]
+> **Safe Low-RAM Builds & Avoiding Package Overlap (`src_backup`)**
+>
+> - `Scripts/build_all.sh` automatically checks for missing ROS 2 dependencies (`install_dependencies.sh --check`) and caps builds at `--parallel-workers 2` (`CMAKE_BUILD_PARALLEL_LEVEL=2`) so laptops/VMs do not freeze.
+> - **Want to run everything as-is?** Keep `src/` intact and follow any Milestone below.
+> - **Want to code/copy-paste Milestones 1–11 yourself from scratch without duplicate-package errors?** Back up all 11 cloned packages into `src_backup/` (with `COLCON_IGNORE`), purge `build/ install/ log/`, and keep only the 4 Level-2 foundation packages in `src/`:
+>   ```bash
+>   cd ~/ros2_autonomous_navigation_ws
+>   rm -rf build install log
+>   mv src src_backup && touch src_backup/COLCON_IGNORE && mkdir -p src
+>   cp -r src_backup/mobile_robot_{description,controller,bringup,firmware} src/
+>   ```
+>   Then open a fresh terminal so the old `install/setup.bash` is not still sourced before building Milestone 1.
 
 ### 6️⃣ Run Automated 62-Tier Verification Suite:
 ```bash
@@ -167,8 +182,8 @@ The [`Scripts/`](Scripts/) directory provides 5 core automation tools:
 | Script File | Type | Command | Description |
 | :--- | :---: | :--- | :--- |
 | [`install_dependencies.sh`](Scripts/install_dependencies.sh) | **Shell** | `bash Scripts/install_dependencies.sh` | Installs system libraries, Nav2, SLAM Toolbox, Gazebo plugins, pyserial, and rosdep. |
-| [`setup_environment.sh`](Scripts/setup_environment.sh) | **Shell** | `source Scripts/setup_environment.sh` | Sets `ROS_DOMAIN_ID=0`, `ROS_LOCALHOST_ONLY=1`, and sources workspace overlays. |
-| [`build_all.sh`](Scripts/build_all.sh) | **Shell** | `bash Scripts/build_all.sh` | Executes topological `colcon build --symlink-install` across all 11 packages cleanly. |
+| [`setup_environment.sh`](Scripts/setup_environment.sh) | **Shell** | `source Scripts/setup_environment.sh` | Sets `ROS_DOMAIN_ID=30`, `ROS_LOCALHOST_ONLY=0`, and sources workspace overlays. |
+| [`build_all.sh`](Scripts/build_all.sh) | **Shell** | `bash Scripts/build_all.sh` | Executes topological `colcon build --symlink-install --parallel-workers 2` across all 11 packages cleanly. |
 | [`clean_build.sh`](Scripts/clean_build.sh) | **Shell** | `bash Scripts/clean_build.sh` | Purges `build/`, `install/`, and `log/` caches, then triggers a fresh rebuild. |
 | [`verify_all_milestones.py`](Scripts/verify_all_milestones.py) | **Python** | `python3 Scripts/verify_all_milestones.py` | Runs the automated 62-tier verification suite validating packages, interfaces, and nodes. |
 
@@ -216,13 +231,24 @@ ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args --remap cmd_vel:
 ```
 
 #### Terminal 3 — Sensor Frequency & Topic Health Diagnostics
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 topic list
-ros2 topic hz /scan
-ros2 topic hz /odom
-```
+* **List Active Topics**:
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 topic list
+  ```
+* **Check LiDAR Scan Rate (`/scan`)**:
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 topic hz /scan
+  ```
+* **Check Odometry Rate (`/odom`)**:
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 topic hz /odom
+  ```
 
 ---
 
@@ -251,14 +277,30 @@ ros2 launch mobile_robot_bringup simulate_robot.launch.py sim:=ign controller:=r
 ```
 
 #### Terminal 2 — Sensor QoS Inspection & Latching Diagnostics
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 topic info --verbose /scan
-ros2 topic info --verbose /tf
-ros2 topic pub --once --qos-reliability reliable --qos-durability transient_local /test_latch std_msgs/msg/String "data: 'QoS Latch Active'"
-ros2 topic echo /test_latch --once --qos-reliability reliable --qos-durability transient_local
-```
+* **Inspect LiDAR QoS Profile (`/scan`)**:
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 topic info --verbose /scan
+  ```
+* **Inspect Transform Tree QoS Profile (`/tf`)**:
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 topic info --verbose /tf
+  ```
+* **Publish a Latched (`transient_local`) Test Message**:
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 topic pub --once --qos-reliability reliable --qos-durability transient_local /test_latch std_msgs/msg/String "data: 'QoS Latch Active'"
+  ```
+* **Verify Late-Joining Subscriber Receives the Latched Message**:
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 topic echo /test_latch --once --qos-reliability reliable --qos-durability transient_local
+  ```
 
 ---
 
@@ -293,7 +335,7 @@ ros2 launch mobile_robot_mapping slam.launch.py use_sim_time:=true
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/cmd_vel_key
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/key_vel
 ```
 
 #### Terminal 4 — Save Generated 2D Costmap (YAML + PGM)
@@ -715,25 +757,90 @@ source ~/ros2_autonomous_navigation_ws/install/setup.bash
 ros2 launch mobile_robot_navigation navigation.launch.py use_sim_time:=true
 ```
 
-#### Terminal 4 — Autonomous Mission Dispatchers
-* **Option 4A — Waypoint Follower**:
-  ```bash
-  source /opt/ros/humble/setup.bash
-  source ~/ros2_autonomous_navigation_ws/install/setup.bash
-  ros2 run mobile_robot_navigation waypoint_follower.py nav_challenge
-  ```
-* **Option 4B — Single Target Pose Navigation**:
-  ```bash
-  source /opt/ros/humble/setup.bash
-  source ~/ros2_autonomous_navigation_ws/install/setup.bash
-  ros2 run mobile_robot_navigation nav_to_pose.py nav_challenge
-  ```
-* **Option 4C — Continuous Perimeter Patrol Loop**:
-  ```bash
-  source /opt/ros/humble/setup.bash
-  source ~/ros2_autonomous_navigation_ws/install/setup.bash
-  ros2 run mobile_robot_navigation patrol_loop.py nav_challenge
-  ```
+#### Terminal 4 — Autonomous Mission Dispatchers (Choose World: `nav_challenge`, `maze_world`, or `obstacle_world`)
+* **Option 4A — Waypoint Follower (`waypoint_follower.py`)**:
+  * **Navigation Challenge** (`nav_challenge`, default):
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation waypoint_follower.py nav_challenge
+    ```
+  * **Maze World** (`maze_world`):
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation waypoint_follower.py maze_world
+    ```
+  * **Obstacle World** (`obstacle_world`):
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation waypoint_follower.py obstacle_world
+    ```
+* **Option 4B — Single Target Pose Navigation (`nav_to_pose.py`)**:
+  * **Navigation Challenge** (`nav_challenge`, default):
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation nav_to_pose.py nav_challenge
+    ```
+  * **Maze World** (`maze_world`):
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation nav_to_pose.py maze_world
+    ```
+  * **Obstacle World** (`obstacle_world`):
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation nav_to_pose.py obstacle_world
+    ```
+* **Option 4C — Continuous Perimeter Patrol Loop (`patrol_loop.py`)**:
+  * **Navigation Challenge** (`nav_challenge`, default):
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation patrol_loop.py nav_challenge
+    ```
+  * **Maze World** (`maze_world`):
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation patrol_loop.py maze_world
+    ```
+  * **Obstacle World** (`obstacle_world`):
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation patrol_loop.py obstacle_world
+    ```
+* **Option 4D — Universal Interactive Testing & Bridge Client (`plan_and_follow.py`)**:
+  * **Interactive RViz2 2D Goal Pose Bridge** (All worlds):
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath
+    ```
+  * **One-Shot Coordinate Trips**:
+    * **Navigation Challenge** ($x=1.0, y=0.5$):
+      ```bash
+      source /opt/ros/humble/setup.bash
+      source ~/ros2_autonomous_navigation_ws/install/setup.bash
+      ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 1.0 0.5
+      ```
+    * **Maze World** ($x=2.0, y=0.0$):
+      ```bash
+      source /opt/ros/humble/setup.bash
+      source ~/ros2_autonomous_navigation_ws/install/setup.bash
+      ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 2.0 0.0
+      ```
+    * **Obstacle World** ($x=1.5, y=0.0$):
+      ```bash
+      source /opt/ros/humble/setup.bash
+      source ~/ros2_autonomous_navigation_ws/install/setup.bash
+      ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 1.5 0.0
+      ```
 * **Optional Safety Zone Bypass (Publish Dynamic Override)**:
   ```bash
   source /opt/ros/humble/setup.bash
@@ -755,32 +862,180 @@ flowchart TD
     MasterLaunch --> RVizNode["rviz2 -d navigation.rviz (Nav2 Display Plugins)"]
 ```
 
-#### Terminal 1 — Master Bringup (Choose Simulator Backend & World)
-* **Option 1A — Gazebo Classic + Obstacle World + Python Safety Zone**:
-  ```bash
-  source /opt/ros/humble/setup.bash
-  source ~/ros2_autonomous_navigation_ws/install/setup.bash
-  ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=obstacle_world safety_zone:=py
-  ```
-* **Option 1B — Ignition Gazebo + Maze World + C++ Safety Zone**:
-  ```bash
-  source /opt/ros/humble/setup.bash
-  source ~/ros2_autonomous_navigation_ws/install/setup.bash
-  ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=maze_world safety_zone:=cpp
-  ```
-* **Option 1C — Modern Gazebo (Gz Sim) + Nav Challenge World + C++ Safety Zone**:
-  ```bash
-  source /opt/ros/humble/setup.bash
-  source ~/ros2_autonomous_navigation_ws/install/setup.bash
-  ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=nav_challenge safety_zone:=cpp
-  ```
+*Pick a world below (**`nav_challenge`**, **`maze_world`**, or **`obstacle_world`**), launch **Terminal 1** with your chosen simulator (`1. Classic`, `2. Modern Gazebo`, or `3. Ignition`), and then run **Terminal 2** inside that exact same world section (`safety_zone:=py`, `cpp`, or `none` for Pure Nav2).*
 
-#### Terminal 2 — Autonomous Mission Dispatch
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 run mobile_robot_navigation patrol_loop.py maze_world
-```
+> [!CAUTION]
+> **Clean Up Processes Before Switching Worlds or Simulators**
+>
+> Always press `Ctrl+C` and clean lingering processes before switching between `nav_challenge`, `maze_world`, and `obstacle_world` (or between `classic`, `gz`, and `ign`):
+> `killall -9 gzserver gzclient rviz2 ruby parameter_bridge 2>/dev/null || true && ros2 daemon stop`
+
+> [!NOTE]
+> **Wait for AMCL & Nav2 Before Running Terminal 2 (and Normal `rviz2` `Ctrl+C` Output)**
+>
+> - **Wait Before Sending Goals**: After launching Terminal 1, wait until RViz2 displays the loaded map and robot footprint (ignoring the initial `Fixed Frame [map] does not exist` flash while AMCL starts) before running Terminal 2 commands or clicking **Nav2 Goal**. Sending goals during heavy startup load can trigger a known ROS 2 Humble `nav2_rviz_plugins` freeze (`futex_wait_queue`).
+> - **Harmless `rviz2` Shutdown Log on `Ctrl+C`**: Launch files enforce a 2-second `sigterm_timeout` on `rviz2` so stuck `nav2_rviz_plugins` panels do not hang shutdown. Seeing `[ERROR] [rviz2]: failed to terminate '2' seconds after receiving 'SIGINT', escalating to 'SIGTERM'` or `exit code -11` after pressing `Ctrl+C` is **normal and harmless**.
+
+> [!TIP]
+> **Narrow Corridors (`maze_world`)**
+>
+> If the reactive `safety_zone` halts the robot near tight corners, launch with `safety_zone:=none` (Pure Nav2) or toggle dynamically via `ros2 topic pub /safety_zone_enable std_msgs/msg/Bool "data: false" --once`.
+
+#### World 1: `nav_challenge` (Navigation Challenge — Default)
+* **Terminal 1 — Master Bringup (Pick One Simulator)**:
+  * **1. Gazebo Classic (`sim:=classic`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=nav_challenge safety_zone:=cpp
+    ```
+  * **2. Modern Gazebo / Gz Sim (`sim:=gz`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=nav_challenge safety_zone:=cpp
+    ```
+  * **3. Ignition Gazebo (`sim:=ign`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=nav_challenge safety_zone:=cpp
+    ```
+* **Terminal 2 — Dispatch Mission on `nav_challenge`**:
+  * **Interactive RViz2 Bridge (`plan_and_follow.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath
+    ```
+  * **One-Shot Coordinate Trip ($x=1.0, y=0.5$)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 1.0 0.5
+    ```
+  * **Waypoint Patrol (`waypoint_follower.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation waypoint_follower.py nav_challenge
+    ```
+  * **Single Goal (`nav_to_pose.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation nav_to_pose.py nav_challenge
+    ```
+  * **Perimeter Patrol (`patrol_loop.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation patrol_loop.py nav_challenge
+    ```
+
+#### World 2: `maze_world` (Maze Corridor World)
+* **Terminal 1 — Master Bringup (Pick One Simulator)**:
+  * **1. Gazebo Classic (`sim:=classic`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=maze_world safety_zone:=cpp
+    ```
+  * **2. Modern Gazebo / Gz Sim (`sim:=gz`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=maze_world safety_zone:=cpp
+    ```
+  * **3. Ignition Gazebo (`sim:=ign`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=maze_world safety_zone:=cpp
+    ```
+* **Terminal 2 — Dispatch Mission on `maze_world`**:
+  * **Interactive RViz2 Bridge (`plan_and_follow.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath
+    ```
+  * **One-Shot Coordinate Trip ($x=2.0, y=0.0$)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 2.0 0.0
+    ```
+  * **Waypoint Patrol (`waypoint_follower.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation waypoint_follower.py maze_world
+    ```
+  * **Single Goal (`nav_to_pose.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation nav_to_pose.py maze_world
+    ```
+  * **Perimeter Patrol (`patrol_loop.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation patrol_loop.py maze_world
+    ```
+
+#### World 3: `obstacle_world` (Obstacle Avoidance World)
+* **Terminal 1 — Master Bringup (Pick One Simulator)**:
+  * **1. Gazebo Classic (`sim:=classic`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=obstacle_world safety_zone:=py
+    ```
+  * **2. Modern Gazebo / Gz Sim (`sim:=gz`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=obstacle_world safety_zone:=py
+    ```
+  * **3. Ignition Gazebo (`sim:=ign`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=obstacle_world safety_zone:=py
+    ```
+* **Terminal 2 — Dispatch Mission on `obstacle_world`**:
+  * **Interactive RViz2 Bridge (`plan_and_follow.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath
+    ```
+  * **One-Shot Coordinate Trip ($x=1.5, y=0.0$)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 1.5 0.0
+    ```
+  * **Waypoint Patrol (`waypoint_follower.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation waypoint_follower.py obstacle_world
+    ```
+  * **Single Goal (`nav_to_pose.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation nav_to_pose.py obstacle_world
+    ```
+  * **Perimeter Patrol (`patrol_loop.py`)**:
+    ```bash
+    source /opt/ros/humble/setup.bash
+    source ~/ros2_autonomous_navigation_ws/install/setup.bash
+    ros2 run mobile_robot_navigation patrol_loop.py obstacle_world
+    ```
 
 ---
 
@@ -798,7 +1053,7 @@ flowchart TD
     PiEdge["🍓 Raspberry Pi 4/5 (On-Robot Platform)<br/>Ubuntu 22.04 LTS & ROS 2 Humble"]
     RPLiDARNode["📡 RPLiDAR A1/A2 Driver Node<br/>/scan (LaserScan 10 Hz)"]
     MotorNode["⚙️ Diff-Drive Serial Controller Node<br/>/odom (Odometry) & /cmd_vel"]
-    HardwareTF["📐 Static Sensor TF Publisher<br/>base_footprint -> laser_frame"]
+    HardwareTF["📐 Static Sensor TF Publisher<br/>base_footprint -> lidar_link"]
     Nav2Stack["🤖 On-Robot Nav2 Autonomous Stack<br/>AMCL Localization + Costmaps + Planners"]
 
     DevPC --> DevSSH
@@ -833,29 +1088,36 @@ flowchart TD
   ssh ubuntu@192.168.1.50
   source /opt/ros/humble/setup.bash
   source ~/ros2_autonomous_navigation_ws/install/setup.bash
-  ros2 launch rplidar_ros rplidar_a1.launch.py serial_port:=/dev/ttyUSB0 frame_id:=laser_frame
+  ros2 launch rplidar_ros rplidar_a1.launch.py serial_port:=/dev/ttyUSB0 frame_id:=lidar_link
   ```
 * **Terminal 3 — Manual Keyboard Teleoperation**:
   ```bash
   ssh ubuntu@192.168.1.50
   source /opt/ros/humble/setup.bash
   source ~/ros2_autonomous_navigation_ws/install/setup.bash
-  ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/cmd_vel_joy
+  ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/key_vel
   ```
-* **Terminal 4 — Autonomous Navigation Stack on Edge Hardware**:
+* **Terminal 4 — Map Server & AMCL Global Localization on Edge Hardware**:
   ```bash
   ssh ubuntu@192.168.1.50
   source /opt/ros/humble/setup.bash
   source ~/ros2_autonomous_navigation_ws/install/setup.bash
-  ros2 launch mobile_robot_navigation navigation.launch.py map:=$HOME/ros2_autonomous_navigation_ws/src/mobile_robot_mapping/maps/nav_challenge_map.yaml use_sim_time:=false
+  ros2 launch mobile_robot_localization global_localization.launch.py map:=$HOME/ros2_autonomous_navigation_ws/src/mobile_robot_mapping/maps/nav_challenge_map.yaml use_sim_time:=false
+  ```
+* **Terminal 5 — Autonomous Navigation Stack on Edge Hardware**:
+  ```bash
+  ssh ubuntu@192.168.1.50
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 launch mobile_robot_navigation navigation.launch.py use_sim_time:=false
   ```
 
 #### Remote Developer Workstation
-* **Terminal 5 — RViz2 Remote Visualizer**:
+* **Terminal 6 — RViz2 Remote Visualizer**:
   ```bash
   source /opt/ros/humble/setup.bash
   source ~/ros2_autonomous_navigation_ws/install/setup.bash
-  ros2 launch mobile_robot_navigation rviz.launch.py
+  ros2 launch mobile_robot_navigation rviz.launch.py use_sim_time:=false
   ```
 
 ---

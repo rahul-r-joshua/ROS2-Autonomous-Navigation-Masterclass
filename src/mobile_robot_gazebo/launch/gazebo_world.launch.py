@@ -15,11 +15,31 @@ Launches Gazebo Classic 11 with the custom nav_challenge.world environment.
 """
 
 import os
+import atexit
+import subprocess
+import time
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, RegisterEventHandler
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+
+_shutdown_triggered = False
+
+
+def _on_shutdown(event, context):
+    global _shutdown_triggered
+    _shutdown_triggered = True
+
+
+def _cleanup_gazebo():
+    if not _shutdown_triggered:
+        return
+    for sig in ('-TERM', '-KILL'):
+        for proc in ('gzserver', 'gzclient'):
+            subprocess.run(['pkill', sig, '-x', proc], capture_output=True)
+        time.sleep(0.15)
 
 def generate_launch_description():
     pkg_gazebo_ros = get_package_share_directory('gazebo_ros')
@@ -55,9 +75,12 @@ def generate_launch_description():
         launch_arguments={'gui': LaunchConfiguration('gui')}.items()
     )
 
+    atexit.register(_cleanup_gazebo)
+
     return LaunchDescription([
         declare_world_cmd,
         declare_gui_cmd,
         gzserver_cmd,
-        gzclient_cmd
+        gzclient_cmd,
+        RegisterEventHandler(OnShutdown(on_shutdown=_on_shutdown))
     ])

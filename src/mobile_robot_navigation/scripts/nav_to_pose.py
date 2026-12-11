@@ -16,8 +16,11 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 import sys
 import time
 import math
+import signal
+import threading
 import rclpy
-from geometry_msgs.msg import PoseStamped
+from rclpy.signals import SignalHandlerOptions
+from geometry_msgs.msg import PoseStamped, Twist
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 
 
@@ -46,50 +49,89 @@ def get_selected_world():
     return world
 
 
+def _cancel_and_stop(navigator: BasicNavigator, goal_active: bool):
+    """Cancel any active Nav2 goal and publish zero velocity cleanly."""
+    if rclpy.ok():
+        if goal_active:
+            try:
+                print("\n🛑 Interrupt received — canceling active navigation goal...")
+                navigator.cancelTask()
+            except Exception:
+                pass
+        try:
+            stop_pub = navigator.create_publisher(Twist, '/cmd_vel', 10)
+            stop_pub.publish(Twist())
+            time.sleep(0.05)
+        except Exception:
+            pass
+
+
 def main():
-    rclpy.init()
+    stop_event = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     navigator = BasicNavigator()
+    goal_active = False
 
-    world = get_selected_world()
-    goal_cfg = WORLD_GOALS[world]
+    def _on_sigint(*_):
+        stop_event.set()
+        raise KeyboardInterrupt
 
-    navigator.waitUntilNav2Active()
+    signal.signal(signal.SIGINT, _on_sigint)
 
-    # Define single target goal pose in map frame
-    goal_pose = PoseStamped()
-    goal_pose.header.frame_id = 'map'
-    goal_pose.header.stamp = navigator.get_clock().now().to_msg()
-    goal_pose.pose.position.x = float(goal_cfg['x'])
-    goal_pose.pose.position.y = float(goal_cfg['y'])
-    goal_pose.pose.position.z = 0.0
+    try:
+        world = get_selected_world()
+        goal_cfg = WORLD_GOALS[world]
 
-    yaw_rad = math.radians(goal_cfg.get('yaw_deg', 0.0))
-    goal_pose.pose.orientation.z = math.sin(yaw_rad / 2.0)
-    goal_pose.pose.orientation.w = math.cos(yaw_rad / 2.0)
+        navigator.waitUntilNav2Active()
 
-    print(f"🚀 [World: {world}] Navigating to Target Pose: (x={goal_cfg['x']}, y={goal_cfg['y']})...")
-    navigator.goToPose(goal_pose)
+        # Define single target goal pose in map frame
+        goal_pose = PoseStamped()
+        goal_pose.header.frame_id = 'map'
+        goal_pose.header.stamp = navigator.get_clock().now().to_msg()
+        goal_pose.pose.position.x = float(goal_cfg['x'])
+        goal_pose.pose.position.y = float(goal_cfg['y'])
+        goal_pose.pose.position.z = 0.0
 
-    i = 0
-    while not navigator.isTaskComplete():
-        i += 1
-        feedback = navigator.getFeedback()
-        if feedback and i % 5 == 0:
-            dx = goal_pose.pose.position.x - feedback.current_pose.pose.position.x
-            dy = goal_pose.pose.position.y - feedback.current_pose.pose.position.y
-            dist = math.hypot(dx, dy)
-            print(f"Distance remaining to goal: {dist:.2f} meters")
-        time.sleep(0.5)
+        yaw_rad = math.radians(goal_cfg.get('yaw_deg', 0.0))
+        goal_pose.pose.orientation.z = math.sin(yaw_rad / 2.0)
+        goal_pose.pose.orientation.w = math.cos(yaw_rad / 2.0)
 
-    result = navigator.getResult()
-    if result == TaskResult.SUCCEEDED:
-        print("✅ Reached Target Pose Successfully!")
-    elif result == TaskResult.CANCELED:
-        print("⚠️ Navigation Goal Canceled.")
-    elif result == TaskResult.FAILED:
-        print("❌ Navigation Goal Failed.")
+        print(f"🚀 [World: {world}] Navigating to Target Pose: (x={goal_cfg['x']}, y={goal_cfg['y']})...")
+        navigator.goToPose(goal_pose)
+        goal_active = True
 
-    rclpy.shutdown()
+        i = 0
+        while rclpy.ok() and not stop_event.is_set() and not navigator.isTaskComplete():
+            i += 1
+            feedback = navigator.getFeedback()
+            if feedback and i % 5 == 0:
+                dx = goal_pose.pose.position.x - feedback.current_pose.pose.position.x
+                dy = goal_pose.pose.position.y - feedback.current_pose.pose.position.y
+                dist = math.hypot(dx, dy)
+                print(f"Distance remaining to goal: {dist:.2f} meters")
+            stop_event.wait(0.5)
+
+        if not stop_event.is_set() and rclpy.ok():
+            goal_active = False
+            result = navigator.getResult()
+            if result == TaskResult.SUCCEEDED:
+                print("✅ Reached Target Pose Successfully!")
+            elif result == TaskResult.CANCELED:
+                print("⚠️ Navigation Goal Canceled.")
+            elif result == TaskResult.FAILED:
+                print("❌ Navigation Goal Failed.")
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        _cancel_and_stop(navigator, goal_active)
+        try:
+            navigator.destroy_node()
+        except Exception:
+            pass
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

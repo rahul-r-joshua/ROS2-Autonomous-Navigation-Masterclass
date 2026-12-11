@@ -15,6 +15,7 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
 
@@ -90,10 +91,14 @@ def main():
     rclpy.init()
 
     kalman_filter = KalmanFilter()
-    rclpy.spin(kalman_filter)
-    
-    kalman_filter.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(kalman_filter)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        kalman_filter.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

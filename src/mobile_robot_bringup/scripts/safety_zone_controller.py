@@ -271,9 +271,12 @@ def main(args=None):
     except (KeyboardInterrupt, Exception):
         pass
     finally:
+        try:
+            node.destroy_node()
+        except Exception:
+            pass
         if rclpy.ok():
             try:
-                node.destroy_node()
                 rclpy.shutdown()
             except Exception:
                 pass

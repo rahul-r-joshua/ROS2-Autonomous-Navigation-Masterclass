@@ -20,6 +20,7 @@ import scipy.ndimage
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from rclpy.qos import QoSProfile, DurabilityPolicy
 import rclpy.time
 from rclpy.duration import Duration
@@ -327,9 +328,14 @@ class DijkstraPlanner(Node):
 def main():
     rclpy.init()
     node = DijkstraPlanner()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

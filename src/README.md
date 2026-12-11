@@ -92,7 +92,7 @@ cp -r ~/ros2_mobile_robot_ws/src/mobile_robot_* ~/ros2_autonomous_navigation_ws/
 # 3. Build Level 3 workspace
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --symlink-install
+colcon build --symlink-install --parallel-workers 2
 ```
 
 ### Option B: Fresh Workspace Initialization via Git Clone
@@ -105,8 +105,19 @@ source /opt/ros/humble/setup.bash
 sudo apt-get update
 rosdep update
 rosdep install --from-paths src --ignore-src -r -y
-colcon build --symlink-install
+colcon build --symlink-install --parallel-workers 2
 ```
+
+> [!IMPORTANT]
+> **Cloned via Option B, but want to type/copy-paste Milestones 1–11 from scratch?**
+>
+> Because Option B already includes all 11 finished packages in `src/`, running `ros2 pkg create ... mobile_robot_gazebo` directly in `src/` will fail with package-exists / duplicate-package errors. Back up `src/` with `COLCON_IGNORE` first, purge `build/ install/ log/`, copy only the 4 Level-2 prerequisite packages back into `src/`, and open a fresh terminal:
+> ```bash
+> cd ~/ros2_autonomous_navigation_ws
+> rm -rf build install log
+> mv src src_backup && touch src_backup/COLCON_IGNORE && mkdir -p src
+> cp -r src_backup/mobile_robot_{description,controller,bringup,firmware} src/
+> ```
 
 ---
 <a id="milestone-1" name="milestone-1"></a>
@@ -713,11 +724,31 @@ Launches Gazebo Classic 11 with the custom nav_challenge.world environment.
 """
 
 import os
+import atexit
+import subprocess
+import time
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, RegisterEventHandler
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+
+_shutdown_triggered = False
+
+
+def _on_shutdown(event, context):
+    global _shutdown_triggered
+    _shutdown_triggered = True
+
+
+def _cleanup_gazebo():
+    if not _shutdown_triggered:
+        return
+    for sig in ('-TERM', '-KILL'):
+        for proc in ('gzserver', 'gzclient'):
+            subprocess.run(['pkill', sig, '-x', proc], capture_output=True)
+        time.sleep(0.15)
 
 def generate_launch_description():
     pkg_gazebo_ros = get_package_share_directory('gazebo_ros')
@@ -753,13 +784,15 @@ def generate_launch_description():
         launch_arguments={'gui': LaunchConfiguration('gui')}.items()
     )
 
+    atexit.register(_cleanup_gazebo)
+
     return LaunchDescription([
         declare_world_cmd,
         declare_gui_cmd,
         gzserver_cmd,
-        gzclient_cmd
+        gzclient_cmd,
+        RegisterEventHandler(OnShutdown(on_shutdown=_on_shutdown))
     ])
-
 ```
 
 ---
@@ -821,6 +854,7 @@ gedit ~/ros2_autonomous_navigation_ws/src/mobile_robot_gazebo/package.xml
 
 ---
 
+<a id="step-1-7-simulate-robot" name="step-1-7-simulate-robot"></a>
 ### Step 1.7: Update Simulation Bringup Launch File (`mobile_robot_bringup/launch/simulate_robot.launch.py`)
 Update `simulate_robot.launch.py` to enable dynamic simulation world resolution (`world:=nav_challenge`, `world:=maze_world`, `world:=obstacle_world`) from `mobile_robot_gazebo`:
 
@@ -853,6 +887,9 @@ Staged Timer Execution (prevents race conditions and RViz TF startup errors):
 """
 
 import os
+import atexit
+import subprocess
+import time
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
@@ -860,12 +897,32 @@ from launch.actions import (
     DeclareLaunchArgument,
     TimerAction,
     LogInfo,
-    OpaqueFunction
+    OpaqueFunction,
+    RegisterEventHandler
 )
+from launch.event_handlers import OnShutdown
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+
+_shutdown_triggered = False
+
+
+def _on_shutdown(event, context):
+    global _shutdown_triggered
+    _shutdown_triggered = True
+
+
+def _cleanup_simulation():
+    if not _shutdown_triggered:
+        return
+    for sig in ('-TERM', '-KILL'):
+        for proc in ('gzserver', 'gzclient', 'parameter_bridge'):
+            subprocess.run(['pkill', sig, '-x', proc], capture_output=True)
+        for pattern in ('ign gazebo', 'gz sim', 'ign_gazebo', 'ruby.*ign', 'ruby.*gz'):
+            subprocess.run(['pkill', sig, '-f', pattern], capture_output=True)
+        time.sleep(0.15)
 
 
 def launch_setup(context, *args, **kwargs):
@@ -1051,7 +1108,9 @@ def launch_setup(context, *args, **kwargs):
         output='screen',
         arguments=['-d', rviz_config_path],
         parameters=[{'use_sim_time': True}],
-        condition=IfCondition(LaunchConfiguration('use_rviz'))
+        condition=IfCondition(LaunchConfiguration('use_rviz')),
+        sigterm_timeout='2',
+        sigkill_timeout='2'
     )
 
     stage5_rviz = TimerAction(
@@ -1139,6 +1198,8 @@ def generate_launch_description():
         description='Set to false to run Gazebo in headless mode'
     )
 
+    atexit.register(_cleanup_simulation)
+
     return LaunchDescription([
         use_sim_time_arg,
         world_arg,
@@ -1152,7 +1213,8 @@ def generate_launch_description():
         use_rviz_arg,
         rviz_config_arg,
         gui_arg,
-        OpaqueFunction(function=launch_setup)
+        OpaqueFunction(function=launch_setup),
+        RegisterEventHandler(OnShutdown(on_shutdown=_on_shutdown))
     ])
 ```
 
@@ -1164,7 +1226,7 @@ def generate_launch_description():
 ```bash
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_description mobile_robot_gazebo mobile_robot_bringup --symlink-install
+colcon build --packages-select mobile_robot_description mobile_robot_gazebo mobile_robot_bringup --symlink-install --parallel-workers 2
 source install/setup.bash
 ```
 
@@ -1364,7 +1426,7 @@ flowchart TD
 ```bash
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_bringup mobile_robot_controller --symlink-install
+colcon build --packages-select mobile_robot_bringup mobile_robot_controller --symlink-install --parallel-workers 2
 source install/setup.bash
 ```
 
@@ -1732,7 +1794,7 @@ gedit ~/ros2_autonomous_navigation_ws/src/mobile_robot_mapping/package.xml
 ```bash
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_mapping --symlink-install
+colcon build --packages-select mobile_robot_mapping --symlink-install --parallel-workers 2
 source install/setup.bash
 ```
 
@@ -1826,6 +1888,7 @@ ros2 launch mobile_robot_mapping slam.launch.py use_sim_time:=true
 > 3. Eliminate wheel skid against walls, ensuring that all walls remain laser-straight without rotational drift or double-wall artifacts.
 >
 > You can choose either:
+>
 > - **Method A: Perform Live SLAM Mapping**: Drive the robot through the environment and save the map using the CLI commands below.
 > - **Method B: Copy Pre-Built Gold-Standard Maps from GitHub / Repository**: If you prefer to proceed directly to AMCL Localization and Nav2 Planning without mapping manually, you can use the pre-built pixel-perfect maps already included in this repository.
 
@@ -1874,16 +1937,17 @@ ros2 launch mobile_robot_mapping slam.launch.py use_sim_time:=true
 ---
 
 #### Terminal 3 — Manual Keyboard Teleoperation for Mapping
-In Terminal 3, run the keyboard teleoperation node remapped to `/cmd_vel_key` so velocity commands feed directly through the `twist_mux` priority arbitrator:
+In Terminal 3, run the keyboard teleoperation node remapped to `/key_vel` so velocity commands feed directly through the `twist_mux` priority arbitrator:
 
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/cmd_vel_key
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/key_vel
 ```
 
 > [!TIP]
 > **Mapping Teleop Controls**:
+>
 > * Press **`i`** to drive forward, **`j`** / **`l`** to steer left / right, and **`k`** to stop.
 > * Press **`x`** to throttle linear speed down to $\approx 0.25\,\text{m/s}$ for smooth, distortion-free mapping.
 > * *(Optional)* If you prefer using a Bluetooth / USB Gamepad, launch joystick teleop instead:
@@ -2025,7 +2089,7 @@ free_thresh: 0.25
 ```bash
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_mapping --symlink-install
+colcon build --packages-select mobile_robot_mapping --symlink-install --parallel-workers 2
 source install/setup.bash
 ```
 
@@ -2349,6 +2413,7 @@ Service server that receives dynamic safety thresholds for collision avoidance.
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from mobile_robot_msgs.srv import SetSafetyZone
 
 
@@ -2384,11 +2449,12 @@ def main(args=None):
     node = SetSafetyZoneServer()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
@@ -2423,6 +2489,7 @@ import time
 import math
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from rclpy.action import ActionServer
 from mobile_robot_msgs.action import NavigateWaypoint
 
@@ -2472,11 +2539,12 @@ def main(args=None):
     node = NavigateWaypointServer()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
@@ -2510,6 +2578,7 @@ Queries the live TF tree to return current robot pose and yaw heading.
 import math
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 import tf2_ros
 from mobile_robot_msgs.srv import GetRobotPose
 
@@ -2562,11 +2631,12 @@ def main(args=None):
     node = GetRobotPoseServer()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
@@ -2659,7 +2729,7 @@ gedit ~/ros2_autonomous_navigation_ws/src/mobile_robot_msgs/package.xml
 ```bash
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_msgs --symlink-install
+colcon build --packages-select mobile_robot_msgs --symlink-install --parallel-workers 2
 source install/setup.bash
 ```
 
@@ -2751,6 +2821,7 @@ mobile_robot_msgs.srv.GetRobotPose_Response(pose=geometry_msgs.msg.PoseStamped(h
 
 > [!NOTE]
 > **Understanding the Track C Standalone vs. Simulation Response**:
+>
 > * **Standalone Test (No Simulation Running)**: Because Gazebo is not running, no node is broadcasting the `/tf` tree (`odom` or `map` frames). The service server gracefully handles this missing transform in its `try-except` block, prints `[WARN] Could not lookup robot pose in [odom]: "odom" passed to lookupTransform argument target_frame does not exist`, and returns `success=False`. This confirms that the service handles missing TF frames safely without crashing.
 > * **With Simulation Active**: When `simulate_robot.launch.py` (or full bringup) is running in another terminal, the robot's `odom` and `base_footprint` TF frames are live. Calling `/get_robot_pose` will immediately return `success=True` along with the robot's real-time position `(x, y, z)` and `heading_yaw` in radians.
 
@@ -2878,6 +2949,7 @@ Publishes initial pose estimate to /initialpose for AMCL particle filter bootstr
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from geometry_msgs.msg import PoseWithCovarianceStamped
 import math
 
@@ -2949,18 +3021,16 @@ def main(args=None):
     node = AutoInitialPose()
     try:
         rclpy.spin(node)
-    except SystemExit:
-        pass
-    except KeyboardInterrupt:
+    except (SystemExit, KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
     main()
-
 ```
 
 ---
@@ -3060,6 +3130,7 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 """
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 import time
 from sensor_msgs.msg import Imu
 
@@ -3097,8 +3168,14 @@ def main():
 
     imu_pub = node.create_publisher(Imu, "imu_ekf", 10)
     imu_sub_ = node.create_subscription(Imu, "/imu/data", imuCallback, 10)
-    rclpy.spin(node)
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
@@ -3194,6 +3271,7 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
 
@@ -3251,12 +3329,14 @@ class KalmanFilter(Node):
         # Store the measurement update
         self.imu_angular_z_ = imu.angular_velocity.z
 
+
     def measurementUpdate(self):
         self.mean_ = (self.measurement_variance_ * self.mean_ + self.variance_ * self.imu_angular_z_) \
                    / (self.variance_ + self.measurement_variance_)
                      
         self.variance_ = (self.variance_ * self.measurement_variance_) \
                        / (self.variance_ + self.measurement_variance_)
+
 
     def statePrediction(self):
         self.mean_ = self.mean_ + self.motion_
@@ -3265,13 +3345,19 @@ class KalmanFilter(Node):
 
 def main():
     rclpy.init()
+
     kalman_filter = KalmanFilter()
-    rclpy.spin(kalman_filter)
-    kalman_filter.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(kalman_filter)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        kalman_filter.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()
 ```
 
@@ -3453,6 +3539,7 @@ from math import sin, cos, atan2, sqrt, fabs, pi
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from geometry_msgs.msg import Pose, PoseArray
 from nav_msgs.msg import Odometry
 from tf_transformations import quaternion_from_euler, euler_from_quaternion
@@ -3573,8 +3660,14 @@ class OdometryMotionModel(Node):
 def main():
     rclpy.init()
     node = OdometryMotionModel()
-    rclpy.spin(node)
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
@@ -4116,7 +4209,7 @@ gedit ~/ros2_autonomous_navigation_ws/src/mobile_robot_localization/package.xml
 ```bash
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_localization --symlink-install
+colcon build --packages-select mobile_robot_localization --symlink-install --parallel-workers 2
 source install/setup.bash
 ```
 
@@ -4839,6 +4932,7 @@ import scipy.ndimage
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from rclpy.qos import QoSProfile, DurabilityPolicy
 import rclpy.time
 from rclpy.duration import Duration
@@ -5152,9 +5246,14 @@ class AStarPlanner(Node):
 def main():
     rclpy.init()
     node = AStarPlanner()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
@@ -5633,6 +5732,7 @@ import scipy.ndimage
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from rclpy.qos import QoSProfile, DurabilityPolicy
 import rclpy.time
 from rclpy.duration import Duration
@@ -5940,9 +6040,14 @@ class DijkstraPlanner(Node):
 def main():
     rclpy.init()
     node = DijkstraPlanner()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
@@ -6697,7 +6802,7 @@ gedit ~/ros2_autonomous_navigation_ws/src/mobile_robot_planning/package.xml
 ```bash
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_planning --symlink-install
+colcon build --packages-select mobile_robot_planning --symlink-install --parallel-workers 2
 source install/setup.bash
 ```
 
@@ -6946,6 +7051,7 @@ ros2 launch mobile_robot_planning planner.launch.py use_sim_time:=true planner:=
 
 > [!IMPORTANT]
 > **📢 Goal Dispatching & Topic Notice (`send_goal` vs `/goal_pose`)**:
+>
 > * **`ros2 action send_goal /compute_path_to_pose ...` (Action Protocol)**: Sends an action goal directly to the `planner_server`. Nav2 computes and publishes the trajectory strictly to the unified **`/plan`** topic (it does **not** publish to separate `/a_star/path` or `/dijkstra/path`). **Notice: It will NOT update the `/goal_pose` red arrow in RViz** because it communicates directly with the Action Server and bypasses the `/goal_pose` topic. Ensure your RViz2 Path display is listening to **`/plan`** to visualize the trajectory!
 > * **`ros2 topic pub --once /goal_pose ...` (Topic Protocol / 2D Goal Pose)**: Publishes directly to the `/goal_pose` topic. **Notice: It WILL update BOTH the `/goal_pose` red arrow in RViz AND trigger the C++ planner plugins to compute and display the path on `/plan`!**
 
@@ -7486,8 +7592,12 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 """
 
 import math
+import signal
+import threading
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 from geometry_msgs.msg import Twist, PoseStamped, Pose
 from nav_msgs.msg import Path
 from tf2_ros import Buffer, TransformListener
@@ -7668,11 +7778,29 @@ class PurePursuit(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    stop_event = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop_event.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     pure_pursuit = PurePursuit()
-    rclpy.spin(pure_pursuit)
-    pure_pursuit.destroy_node()
-    rclpy.shutdown()
+    executor = SingleThreadedExecutor()
+    executor.add_node(pure_pursuit)
+    try:
+        while rclpy.ok() and not stop_event.is_set():
+            executor.spin_once(timeout_sec=0.1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if rclpy.ok():
+            try:
+                pure_pursuit.cmd_pub.publish(Twist())
+            except Exception:
+                pass
+        executor.shutdown()
+        pure_pursuit.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
@@ -8078,8 +8206,12 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 """
 
 import math
+import signal
+import threading
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 from geometry_msgs.msg import Twist, PoseStamped
 from nav_msgs.msg import Path
 from tf2_ros import Buffer, TransformListener
@@ -8278,11 +8410,29 @@ PDMotionPlanner = PDMotion
  
  
 def main(args=None):
-    rclpy.init(args=args)
+    stop_event = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop_event.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     pd_motion = PDMotion()
-    rclpy.spin(pd_motion)
-    pd_motion.destroy_node()
-    rclpy.shutdown()
+    executor = SingleThreadedExecutor()
+    executor.add_node(pd_motion)
+    try:
+        while rclpy.ok() and not stop_event.is_set():
+            executor.spin_once(timeout_sec=0.1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if rclpy.ok():
+            try:
+                pd_motion.cmd_pub.publish(Twist())
+            except Exception:
+                pass
+        executor.shutdown()
+        pd_motion.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
@@ -8573,15 +8723,18 @@ bridging /compute_path_to_pose and /follow_path).
 import sys
 import time
 import math
+import signal
 import threading
 import rclpy
 from rclpy.node import Node
 from rclpy.action import ActionClient
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 import rclpy.time
 from rclpy.duration import Duration
 from tf2_ros import Buffer, TransformListener
 
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Path
 from nav2_msgs.action import ComputePathToPose, FollowPath
 
@@ -8633,17 +8786,21 @@ class PlanAndFollowClient(Node):
         )
 
     def wait_for_future(self, future, timeout_sec=None):
+        stop_event = getattr(self, "stop_event", None)
+        start = time.time()
         if self.is_interactive:
-            # When running interactively in rclpy.spin(), wait asynchronously without blocking executor
-            start = time.time()
-            while not future.done() and rclpy.ok():
+            # When running interactively in spin loop, wait asynchronously without blocking executor
+            while not future.done() and rclpy.ok() and not (stop_event and stop_event.is_set()):
                 if timeout_sec and (time.time() - start) > timeout_sec:
                     return False
                 time.sleep(0.02)
             return future.done()
         else:
-            # Standalone one-shot CLI mode, no background spin()
-            rclpy.spin_until_future_complete(self, future, timeout_sec=timeout_sec)
+            # Standalone one-shot CLI mode: pump spin_once in short slices so Ctrl+C stops cleanly
+            while not future.done() and rclpy.ok() and not (stop_event and stop_event.is_set()):
+                if timeout_sec and (time.time() - start) > timeout_sec:
+                    return False
+                rclpy.spin_once(self, timeout_sec=0.1)
             return future.done()
 
     def on_rviz_goal_received(self, goal_msg: PoseStamped):
@@ -8728,7 +8885,11 @@ class PlanAndFollowClient(Node):
 
 
 def main():
-    rclpy.init()
+    stop_event = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop_event.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
 
     planner = "GridBased"
     controller = "PurePursuit"
@@ -8744,32 +8905,53 @@ def main():
         target_y = float(sys.argv[4])
 
     client = PlanAndFollowClient(planner, controller)
+    client.stop_event = stop_event
+    executor = None
 
-    if target_x is not None and target_y is not None:
-        # One-shot coordinate mode
-        client.is_interactive = False
-        goal_msg = PoseStamped()
-        goal_msg.header.frame_id = "map"
-        goal_msg.pose.position.x = target_x
-        goal_msg.pose.position.y = target_y
-        goal_msg.pose.orientation.w = 1.0
-        client.execute_mission(goal_msg)
-    else:
-        # Interactive 2D Goal Pose mode
-        client.is_interactive = True
-        print("\n=======================================================")
-        print("  Interactive 2D Goal Pose Bridge Active!")
-        print(f"  Planner:    {client.planner_id}")
-        print(f"  Controller: {client.controller_id}")
-        print("  Click and drag '2D Goal Pose' in RViz2 to navigate...")
-        print("=======================================================\n")
-        try:
-            rclpy.spin(client)
-        except KeyboardInterrupt:
-            pass
-
-    client.destroy_node()
-    rclpy.shutdown()
+    try:
+        if target_x is not None and target_y is not None:
+            # One-shot coordinate mode
+            client.is_interactive = False
+            goal_msg = PoseStamped()
+            goal_msg.header.frame_id = "map"
+            goal_msg.pose.position.x = target_x
+            goal_msg.pose.position.y = target_y
+            goal_msg.pose.orientation.w = 1.0
+            client.execute_mission(goal_msg)
+        else:
+            # Interactive 2D Goal Pose mode
+            client.is_interactive = True
+            print("\n=======================================================")
+            print("  Interactive 2D Goal Pose Bridge Active!")
+            print(f"  Planner:    {client.planner_id}")
+            print(f"  Controller: {client.controller_id}")
+            print("  Click and drag '2D Goal Pose' in RViz2 to navigate...")
+            print("=======================================================\n")
+            executor = SingleThreadedExecutor()
+            executor.add_node(client)
+            while rclpy.ok() and not stop_event.is_set():
+                executor.spin_once(timeout_sec=0.1)
+    except KeyboardInterrupt:
+        stop_event.set()
+    finally:
+        if rclpy.ok():
+            if client.current_goal_handle is not None:
+                try:
+                    print("\n🛑 Interrupt received — canceling active Nav2 goal...")
+                    client.current_goal_handle.cancel_goal_async()
+                    time.sleep(0.1)
+                except Exception:
+                    pass
+            try:
+                stop_pub = client.create_publisher(Twist, "/cmd_vel", 10)
+                stop_pub.publish(Twist())
+            except Exception:
+                pass
+        if executor is not None:
+            executor.shutdown()
+        client.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
@@ -8953,7 +9135,7 @@ gedit ~/ros2_autonomous_navigation_ws/src/mobile_robot_motion/package.xml
 ```bash
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_motion --symlink-install
+colcon build --packages-select mobile_robot_motion --symlink-install --parallel-workers 2
 source install/setup.bash
 ```
 
@@ -9137,13 +9319,18 @@ ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped '{header: {frame_
 #### ⚡ Tuning Turning Speed & Responsiveness in Pure Pursuit & PD Motion:
 By default, `max_angular_velocity` is set to $1.8\,	ext{rad/s}$ with a fast heading alignment gain ($2.5 	imes 	heta_{	ext{error}}$), allowing the robot to rotate $180^\circ$ in under $1.5$ seconds.
 You can customize the speeds dynamically at launch:
-```bash
-# Fast Pure Pursuit tracking:
-ros2 run mobile_robot_motion pure_pursuit.py --ros-args -p max_linear_velocity:=0.4 -p max_angular_velocity:=1.8 -p look_ahead_distance:=0.4
-
-# Fast PD Motion tracking:
-ros2 run mobile_robot_motion pd_motion.py --ros-args -p max_linear_velocity:=0.4 -p max_angular_velocity:=1.8 -p kp:=2.5 -p step_size:=0.25
-```
+* **Fast Pure Pursuit tracking**:
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 run mobile_robot_motion pure_pursuit.py --ros-args -p max_linear_velocity:=0.4 -p max_angular_velocity:=1.8 -p look_ahead_distance:=0.4
+  ```
+* **Fast PD Motion tracking**:
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 run mobile_robot_motion pd_motion.py --ros-args -p max_linear_velocity:=0.4 -p max_angular_velocity:=1.8 -p kp:=2.5 -p step_size:=0.25
+  ```
 
 ---
 
@@ -9217,6 +9404,7 @@ ros2 launch mobile_robot_motion controller.launch.py use_sim_time:=true motion:=
 
 > [!IMPORTANT]
 > **📍 Script Location & Purpose**:
+>
 > * **Script File Path**: [`mobile_robot_motion/scripts/plan_and_follow.py`](mobile_robot_motion/scripts/plan_and_follow.py)
 > * **Why this script is required for 2D Goal Pose in Mode 2**: In C++ Nav2 mode, `planner_server` and `controller_server` host action servers (`/compute_path_to_pose` and `/follow_path`) and do not listen to `/goal_pose` directly (`bt_navigator` in Milestone 9 binds them). Running `plan_and_follow.py` in Terminal 5 serves as the live bridge: it receives your RViz2 2D Goal Pose clicks, computes the global path from the planner plugin, and streams it to the controller plugin!
 > * **RViz Fixed Frame Setting**: In Displays panel ➔ Global Options, ensure **Fixed Frame** is set to `map`. (If set to `odom`, `plan_and_follow.py` will automatically transform it to `map` frame via TF).
@@ -9385,6 +9573,7 @@ Leave your selected option running in Terminal 5. Now, simply click **2D Goal Po
 
 > [!IMPORTANT]
 > **⚙️ Prerequisites & Progress Checker Behavior for `/follow_path` Action**:
+>
 > * **Terminal 4 Must Run C++ Controller Server**: The `/follow_path` action server is hosted by the C++ `nav2_controller::ControllerServer`. If Terminal 4 is running a Python controller (`motion:=py`) or is not running, the action server will not exist, causing `Waiting for an action server to become available...`. Ensure Terminal 4 is running:
 >   ```bash
 >   ros2 launch mobile_robot_motion controller.launch.py use_sim_time:=true motion:=cpp
@@ -9399,6 +9588,7 @@ Leave your selected option running in Terminal 5. Now, simply click **2D Goal Po
 > [!WARNING]
 > **⚠️ Obstacle Collision Risk with Raw `/follow_path`**:
 > The `/follow_path` action sends a fixed straight line `(0.2, 0.0) -> (1.5, 0.0)` directly to the local controller **without obstacle avoidance**.
+>
 > * If your robot is already located elsewhere on the map (for example after finishing a previous navigation run), the controller attempts to cut directly towards the path in a straight line, driving **straight into walls or obstacles**!
 > * To navigate collision-free from any current position, **always use `plan_and_follow.py` or the RViz 2D Goal Pose tool** (Set A above), which dynamically queries the global planner first to plot a path around walls.
 
@@ -9981,7 +10171,9 @@ def generate_launch_description():
         name='controller_server',
         output='screen',
         parameters=[configured_params],
-        remappings=remappings
+        remappings=remappings,
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     nav2_planner_server = Node(
@@ -9990,7 +10182,9 @@ def generate_launch_description():
         name='planner_server',
         output='screen',
         parameters=[configured_params],
-        remappings=remappings
+        remappings=remappings,
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     nav2_behaviors = Node(
@@ -9999,7 +10193,9 @@ def generate_launch_description():
         name='behavior_server',
         output='screen',
         parameters=[configured_params],
-        remappings=remappings
+        remappings=remappings,
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     nav2_bt_navigator = Node(
@@ -10008,7 +10204,9 @@ def generate_launch_description():
         name='bt_navigator',
         output='screen',
         parameters=[configured_params],
-        remappings=remappings
+        remappings=remappings,
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     nav2_waypoint_follower = Node(
@@ -10017,7 +10215,9 @@ def generate_launch_description():
         name='waypoint_follower',
         output='screen',
         parameters=[configured_params],
-        remappings=remappings
+        remappings=remappings,
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     nav2_lifecycle_manager = Node(
@@ -10031,7 +10231,9 @@ def generate_launch_description():
             {'node_names': lifecycle_nodes},
             {'bond_timeout': 10.0},
             {'attempt_respawn_reconnection': True}
-        ]
+        ],
+        sigterm_timeout='3',
+        sigkill_timeout='2'
     )
 
     return LaunchDescription([
@@ -10048,7 +10250,6 @@ def generate_launch_description():
         nav2_waypoint_follower,
         nav2_lifecycle_manager
     ])
-
 ```
 
 ---
@@ -10110,7 +10311,9 @@ def generate_launch_description():
         name='rviz2',
         output='screen',
         arguments=['-d', rviz_config],
-        parameters=[{'use_sim_time': use_sim_time}]
+        parameters=[{'use_sim_time': use_sim_time}],
+        sigterm_timeout='2',
+        sigkill_timeout='2'
     )
 
     return LaunchDescription([
@@ -10118,7 +10321,6 @@ def generate_launch_description():
         declare_rviz_config_cmd,
         rviz_node
     ])
-
 ```
 
 #### 🖥️ RViz2 Navigation Display Configuration (`navigation.rviz`)
@@ -10157,8 +10359,11 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 import sys
 import time
 import math
+import signal
+import threading
 import rclpy
-from geometry_msgs.msg import PoseStamped
+from rclpy.signals import SignalHandlerOptions
+from geometry_msgs.msg import PoseStamped, Twist
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 
 
@@ -10215,45 +10420,84 @@ def create_pose(navigator, x, y, yaw_deg=0.0):
     return pose
 
 
+def _cancel_and_stop(navigator: BasicNavigator, goal_active: bool):
+    """Cancel any active Nav2 waypoint task and publish zero velocity cleanly."""
+    if rclpy.ok():
+        if goal_active:
+            try:
+                print("\n🛑 Interrupt received — canceling active waypoint patrol...")
+                navigator.cancelTask()
+            except Exception:
+                pass
+        try:
+            stop_pub = navigator.create_publisher(Twist, '/cmd_vel', 10)
+            stop_pub.publish(Twist())
+            time.sleep(0.05)
+        except Exception:
+            pass
+
+
 def main():
-    rclpy.init()
+    stop_event = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     navigator = BasicNavigator()
+    goal_active = False
 
-    world = get_selected_world()
-    pts = WORLD_WAYPOINTS[world]
+    def _on_sigint(*_):
+        stop_event.set()
+        raise KeyboardInterrupt
 
-    # Wait for Nav2 to activate
-    navigator.waitUntilNav2Active()
+    signal.signal(signal.SIGINT, _on_sigint)
 
-    waypoints = [create_pose(navigator, x, y, yaw) for (x, y, yaw) in pts]
+    try:
+        world = get_selected_world()
+        pts = WORLD_WAYPOINTS[world]
 
-    print(f"🚀 [World: {world}] Dispatching Waypoint Patrol Mission ({len(waypoints)} waypoints)...")
-    navigator.followWaypoints(waypoints)
+        # Wait for Nav2 to activate
+        navigator.waitUntilNav2Active()
 
-    current_wp = -1
-    while not navigator.isTaskComplete():
-        feedback = navigator.getFeedback()
-        if feedback:
-            if feedback.current_waypoint != current_wp:
-                if current_wp >= 0:
-                    print(f"  ✅ Reached Waypoint {current_wp + 1}/{len(waypoints)}! Transitioning to next...")
-                current_wp = feedback.current_waypoint
-                target = pts[current_wp]
-                print(f"📍 Waypoint {current_wp + 1}/{len(waypoints)}: Navigating to (x={target[0]}, y={target[1]})...")
-        time.sleep(0.5)
+        waypoints = [create_pose(navigator, x, y, yaw) for (x, y, yaw) in pts]
 
-    if current_wp >= 0:
-        print(f"  ✅ Reached Waypoint {current_wp + 1}/{len(waypoints)}!")
+        print(f"🚀 [World: {world}] Dispatching Waypoint Patrol Mission ({len(waypoints)} waypoints)...")
+        navigator.followWaypoints(waypoints)
+        goal_active = True
 
-    result = navigator.getResult()
-    if result == TaskResult.SUCCEEDED:
-        print("✅ Waypoint Patrol Mission Completed Successfully!")
-    elif result == TaskResult.CANCELED:
-        print("⚠️ Waypoint Patrol Mission was Canceled.")
-    elif result == TaskResult.FAILED:
-        print("❌ Waypoint Patrol Mission Failed.")
+        current_wp = -1
+        while rclpy.ok() and not stop_event.is_set() and not navigator.isTaskComplete():
+            feedback = navigator.getFeedback()
+            if feedback:
+                if feedback.current_waypoint != current_wp:
+                    if current_wp >= 0:
+                        print(f"  ✅ Reached Waypoint {current_wp + 1}/{len(waypoints)}! Transitioning to next...")
+                    current_wp = feedback.current_waypoint
+                    target = pts[current_wp]
+                    print(f"📍 Waypoint {current_wp + 1}/{len(waypoints)}: Navigating to (x={target[0]}, y={target[1]})...")
+            stop_event.wait(0.5)
 
-    rclpy.shutdown()
+        if not stop_event.is_set() and rclpy.ok():
+            goal_active = False
+            if current_wp >= 0:
+                print(f"  ✅ Reached Waypoint {current_wp + 1}/{len(waypoints)}!")
+
+            result = navigator.getResult()
+            if result == TaskResult.SUCCEEDED:
+                print("✅ Waypoint Patrol Mission Completed Successfully!")
+            elif result == TaskResult.CANCELED:
+                print("⚠️ Waypoint Patrol Mission was Canceled.")
+            elif result == TaskResult.FAILED:
+                print("❌ Waypoint Patrol Mission Failed.")
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        _cancel_and_stop(navigator, goal_active)
+        try:
+            navigator.destroy_node()
+        except Exception:
+            pass
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
@@ -10288,8 +10532,11 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 import sys
 import time
 import math
+import signal
+import threading
 import rclpy
-from geometry_msgs.msg import PoseStamped
+from rclpy.signals import SignalHandlerOptions
+from geometry_msgs.msg import PoseStamped, Twist
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 
 
@@ -10318,55 +10565,93 @@ def get_selected_world():
     return world
 
 
+def _cancel_and_stop(navigator: BasicNavigator, goal_active: bool):
+    """Cancel any active Nav2 goal and publish zero velocity cleanly."""
+    if rclpy.ok():
+        if goal_active:
+            try:
+                print("\n🛑 Interrupt received — canceling active navigation goal...")
+                navigator.cancelTask()
+            except Exception:
+                pass
+        try:
+            stop_pub = navigator.create_publisher(Twist, '/cmd_vel', 10)
+            stop_pub.publish(Twist())
+            time.sleep(0.05)
+        except Exception:
+            pass
+
+
 def main():
-    rclpy.init()
+    stop_event = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     navigator = BasicNavigator()
+    goal_active = False
 
-    world = get_selected_world()
-    goal_cfg = WORLD_GOALS[world]
+    def _on_sigint(*_):
+        stop_event.set()
+        raise KeyboardInterrupt
 
-    navigator.waitUntilNav2Active()
+    signal.signal(signal.SIGINT, _on_sigint)
 
-    # Define single target goal pose in map frame
-    goal_pose = PoseStamped()
-    goal_pose.header.frame_id = 'map'
-    goal_pose.header.stamp = navigator.get_clock().now().to_msg()
-    goal_pose.pose.position.x = float(goal_cfg['x'])
-    goal_pose.pose.position.y = float(goal_cfg['y'])
-    goal_pose.pose.position.z = 0.0
+    try:
+        world = get_selected_world()
+        goal_cfg = WORLD_GOALS[world]
 
-    yaw_rad = math.radians(goal_cfg.get('yaw_deg', 0.0))
-    goal_pose.pose.orientation.z = math.sin(yaw_rad / 2.0)
-    goal_pose.pose.orientation.w = math.cos(yaw_rad / 2.0)
+        navigator.waitUntilNav2Active()
 
-    print(f"🚀 [World: {world}] Navigating to Target Pose: (x={goal_cfg['x']}, y={goal_cfg['y']})...")
-    navigator.goToPose(goal_pose)
+        # Define single target goal pose in map frame
+        goal_pose = PoseStamped()
+        goal_pose.header.frame_id = 'map'
+        goal_pose.header.stamp = navigator.get_clock().now().to_msg()
+        goal_pose.pose.position.x = float(goal_cfg['x'])
+        goal_pose.pose.position.y = float(goal_cfg['y'])
+        goal_pose.pose.position.z = 0.0
 
-    i = 0
-    while not navigator.isTaskComplete():
-        i += 1
-        feedback = navigator.getFeedback()
-        if feedback and i % 5 == 0:
-            dx = goal_pose.pose.position.x - feedback.current_pose.pose.position.x
-            dy = goal_pose.pose.position.y - feedback.current_pose.pose.position.y
-            dist = math.hypot(dx, dy)
-            print(f"Distance remaining to goal: {dist:.2f} meters")
-        time.sleep(0.5)
+        yaw_rad = math.radians(goal_cfg.get('yaw_deg', 0.0))
+        goal_pose.pose.orientation.z = math.sin(yaw_rad / 2.0)
+        goal_pose.pose.orientation.w = math.cos(yaw_rad / 2.0)
 
-    result = navigator.getResult()
-    if result == TaskResult.SUCCEEDED:
-        print("✅ Reached Target Pose Successfully!")
-    elif result == TaskResult.CANCELED:
-        print("⚠️ Navigation Goal Canceled.")
-    elif result == TaskResult.FAILED:
-        print("❌ Navigation Goal Failed.")
+        print(f"🚀 [World: {world}] Navigating to Target Pose: (x={goal_cfg['x']}, y={goal_cfg['y']})...")
+        navigator.goToPose(goal_pose)
+        goal_active = True
 
-    rclpy.shutdown()
+        i = 0
+        while rclpy.ok() and not stop_event.is_set() and not navigator.isTaskComplete():
+            i += 1
+            feedback = navigator.getFeedback()
+            if feedback and i % 5 == 0:
+                dx = goal_pose.pose.position.x - feedback.current_pose.pose.position.x
+                dy = goal_pose.pose.position.y - feedback.current_pose.pose.position.y
+                dist = math.hypot(dx, dy)
+                print(f"Distance remaining to goal: {dist:.2f} meters")
+            stop_event.wait(0.5)
+
+        if not stop_event.is_set() and rclpy.ok():
+            goal_active = False
+            result = navigator.getResult()
+            if result == TaskResult.SUCCEEDED:
+                print("✅ Reached Target Pose Successfully!")
+            elif result == TaskResult.CANCELED:
+                print("⚠️ Navigation Goal Canceled.")
+            elif result == TaskResult.FAILED:
+                print("❌ Navigation Goal Failed.")
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        _cancel_and_stop(navigator, goal_active)
+        try:
+            navigator.destroy_node()
+        except Exception:
+            pass
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
     main()
-
 ```
 
 ---
@@ -10397,8 +10682,11 @@ Workshop Edition for ROS 2 Mobile Robotics Workshop.
 import sys
 import time
 import math
+import signal
+import threading
 import rclpy
-from geometry_msgs.msg import PoseStamped
+from rclpy.signals import SignalHandlerOptions
+from geometry_msgs.msg import PoseStamped, Twist
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 
 
@@ -10458,48 +10746,90 @@ def create_pose(navigator, x, y, yaw_deg=0.0):
     return pose
 
 
+def _cancel_and_stop(navigator: BasicNavigator, goal_active: bool):
+    """Cancel any active Nav2 patrol task and publish zero velocity cleanly."""
+    if rclpy.ok():
+        if goal_active:
+            try:
+                print("\n🛑 Interrupt received — canceling active patrol goal...")
+                navigator.cancelTask()
+            except Exception:
+                pass
+        try:
+            stop_pub = navigator.create_publisher(Twist, '/cmd_vel', 10)
+            stop_pub.publish(Twist())
+            time.sleep(0.05)
+        except Exception:
+            pass
+
+
 def main():
-    rclpy.init()
+    stop_event = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     navigator = BasicNavigator()
+    goal_active = False
 
-    world = get_selected_world()
-    pts = WORLD_PATROL_POINTS[world]
+    def _on_sigint(*_):
+        stop_event.set()
+        raise KeyboardInterrupt
 
-    navigator.waitUntilNav2Active()
+    signal.signal(signal.SIGINT, _on_sigint)
 
-    patrol_points = [create_pose(navigator, x, y, yaw) for (x, y, yaw) in pts]
+    try:
+        world = get_selected_world()
+        pts = WORLD_PATROL_POINTS[world]
 
-    lap = 0
-    while rclpy.ok():
-        lap += 1
-        print(f"\n🔄 [World: {world}] Starting Continuous Patrol Lap #{lap}...")
-        for pt_idx, pt in enumerate(patrol_points):
-            coords = pts[pt_idx]
-            print(f"\n🎯 [Lap #{lap}] Waypoint {pt_idx + 1}/{len(patrol_points)}: Heading to (x={coords[0]}, y={coords[1]})...")
-            navigator.goToPose(pt)
-            i = 0
-            while not navigator.isTaskComplete():
-                i += 1
-                feedback = navigator.getFeedback()
-                if feedback and i % 5 == 0:
-                    dx = coords[0] - feedback.current_pose.pose.position.x
-                    dy = coords[1] - feedback.current_pose.pose.position.y
-                    print(f"  Distance remaining: {math.hypot(dx, dy):.2f} m")
-                time.sleep(0.5)
+        navigator.waitUntilNav2Active()
 
-            result = navigator.getResult()
-            if result != TaskResult.SUCCEEDED:
-                print(f"⚠️ Waypoint {pt_idx + 1} reached with status: {result}")
-            else:
-                print(f"✅ Waypoint {pt_idx + 1} reached successfully!")
-            time.sleep(0.5)
+        patrol_points = [create_pose(navigator, x, y, yaw) for (x, y, yaw) in pts]
 
-    rclpy.shutdown()
+        lap = 0
+        while rclpy.ok() and not stop_event.is_set():
+            lap += 1
+            print(f"\n🔄 [World: {world}] Starting Continuous Patrol Lap #{lap}...")
+            for pt_idx, pt in enumerate(patrol_points):
+                if stop_event.is_set() or not rclpy.ok():
+                    break
+                coords = pts[pt_idx]
+                print(f"\n🎯 [Lap #{lap}] Waypoint {pt_idx + 1}/{len(patrol_points)}: Heading to (x={coords[0]}, y={coords[1]})...")
+                navigator.goToPose(pt)
+                goal_active = True
+                i = 0
+                while rclpy.ok() and not stop_event.is_set() and not navigator.isTaskComplete():
+                    i += 1
+                    feedback = navigator.getFeedback()
+                    if feedback and i % 5 == 0:
+                        dx = coords[0] - feedback.current_pose.pose.position.x
+                        dy = coords[1] - feedback.current_pose.pose.position.y
+                        print(f"  Distance remaining: {math.hypot(dx, dy):.2f} m")
+                    stop_event.wait(0.5)
+
+                if stop_event.is_set() or not rclpy.ok():
+                    break
+
+                goal_active = False
+                result = navigator.getResult()
+                if result != TaskResult.SUCCEEDED:
+                    print(f"⚠️ Waypoint {pt_idx + 1} reached with status: {result}")
+                else:
+                    print(f"✅ Waypoint {pt_idx + 1} reached successfully!")
+                stop_event.wait(0.5)
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        _cancel_and_stop(navigator, goal_active)
+        try:
+            navigator.destroy_node()
+        except Exception:
+            pass
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
     main()
-
 ```
 
 ---
@@ -10586,7 +10916,7 @@ gedit ~/ros2_autonomous_navigation_ws/src/mobile_robot_navigation/package.xml
 ```bash
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_navigation --symlink-install
+colcon build --packages-select mobile_robot_navigation --symlink-install --parallel-workers 2
 source install/setup.bash
 ```
 
@@ -10601,6 +10931,7 @@ In Milestone 9, we verify the decoupled Nav2 pipeline across 4 modular terminals
 > [!NOTE]
 > **RViz2 "Fixed Frame [map]" Warning After Launching Terminal 1**:
 > When you launch Terminal 1 (`simulate_robot.launch.py`), RViz2 opens and may initially display:
+>
 > * `Global Status: Error - Fixed Frame [map] does not exist`
 > * `No transform from [base_footprint] to [map]`
 > 
@@ -10764,12 +11095,25 @@ source ~/ros2_autonomous_navigation_ws/install/setup.bash
 ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath
 ```
 
-* **One-Shot Coordinate Trip** (Dispatches $x=1.0, y=0.5$ via Nav2 action servers):
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 1.0 0.5
-```
+* **One-Shot Coordinate Trips (Dispatches safe world-specific targets via Nav2 action servers)**:
+  * For **Navigation Challenge World** ($x=1.0, y=0.5$):
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 1.0 0.5
+  ```
+  * For **Maze World** ($x=2.0, y=0.0$):
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 2.0 0.0
+  ```
+  * For **Obstacle World** ($x=1.5, y=0.0$):
+  ```bash
+  source /opt/ros/humble/setup.bash
+  source ~/ros2_autonomous_navigation_ws/install/setup.bash
+  ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 1.5 0.0
+  ```
 
 ---
 
@@ -10891,12 +11235,34 @@ Automatic World & Map Association:
 """
 
 import os
+import atexit
+import subprocess
+import time
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, ExecuteProcess, TimerAction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, ExecuteProcess, TimerAction, RegisterEventHandler
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+_shutdown_triggered = False
+
+
+def _on_shutdown(event, context):
+    global _shutdown_triggered
+    _shutdown_triggered = True
+
+
+def _cleanup_simulation():
+    if not _shutdown_triggered:
+        return
+    for sig in ('-TERM', '-KILL'):
+        for proc in ('gzserver', 'gzclient', 'parameter_bridge'):
+            subprocess.run(['pkill', sig, '-x', proc], capture_output=True)
+        for pattern in ('ign gazebo', 'gz sim', 'ign_gazebo', 'ruby.*ign', 'ruby.*gz'):
+            subprocess.run(['pkill', sig, '-f', pattern], capture_output=True)
+        time.sleep(0.15)
 
 
 def resolve_world_and_map(context, *args, **kwargs):
@@ -11021,7 +11387,9 @@ def resolve_world_and_map(context, *args, **kwargs):
             name='rviz2',
             output='screen',
             arguments=['-d', rviz_config_path],
-            parameters=[{'use_sim_time': True}]
+            parameters=[{'use_sim_time': True}],
+            sigterm_timeout='2',
+            sigkill_timeout='2'
         )
         actions.append(nav_rviz_node)
 
@@ -11079,6 +11447,8 @@ def generate_launch_description():
         description='Launch RViz2 Navigation visualizer'
     )
 
+    atexit.register(_cleanup_simulation)
+
     return LaunchDescription([
         declare_world_arg,
         declare_map_arg,
@@ -11088,7 +11458,8 @@ def generate_launch_description():
         declare_safety_zone_arg,
         declare_sim_backend_arg,
         declare_use_rviz_arg,
-        OpaqueFunction(function=resolve_world_and_map)
+        OpaqueFunction(function=resolve_world_and_map),
+        RegisterEventHandler(OnShutdown(on_shutdown=_on_shutdown))
     ])
 ```
 
@@ -11699,6 +12070,7 @@ Window Geometry:
 > [!NOTE]
 > **Active LiDAR Safety Zone Supervisor Inherited from Level 2 (`ros2_mobile_robot_ws`)**:
 > The safety zone supervisor implementation files:
+>
 > * `include/mobile_robot_bringup/safety_zone_controller.hpp` (C++ Header)
 > * `src/safety_zone_controller.cpp` (C++ Node Implementation)
 > * `scripts/safety_zone_controller.py` (Python Node Implementation)
@@ -11712,7 +12084,7 @@ Window Geometry:
 
 > [!NOTE]
 > **Simulation Physics Bringup Launch File (`simulate_robot.launch.py`)**:
-> `mobile_robot_bringup/launch/simulate_robot.launch.py` was already created and verified in [Step 1.7: Update Simulation Bringup Launch File](#step-17-update-simulation-bringup-launch-file-mobile_robot_bringuplaunchsimulate_robotlaunchpy). It is included directly by `autonomous_navigation.launch.py` (Step 10.1) without any redundant modifications needed.
+> `mobile_robot_bringup/launch/simulate_robot.launch.py` was already created and verified in [Step 1.7: Update Simulation Bringup Launch File](#step-1-7-simulate-robot). It is included directly by `autonomous_navigation.launch.py` (Step 10.1) without any redundant modifications needed.
 
 ---
 
@@ -11824,169 +12196,316 @@ gedit ~/ros2_autonomous_navigation_ws/src/mobile_robot_bringup/package.xml
 ```bash
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_bringup mobile_robot_navigation --symlink-install
+colcon build --packages-select mobile_robot_bringup mobile_robot_navigation --symlink-install --parallel-workers 2
 source install/setup.bash
 ```
 
-### 1️⃣ Gazebo Classic (Default Physics Engine)
-##### Option 1A: Gazebo Classic + Maze World + Python Safety Zone
+> [!TIP]
+> **How to Run Milestone 10 (Organized World-Wise)**
+>
+> Pick one world below (**`nav_challenge`**, **`maze_world`**, or **`obstacle_world`**). Launch **Terminal 1** using your preferred simulator (`1. Classic`, `2. Modern Gazebo (gz)`, or `3. Ignition (ign)`), wait until RViz2 & Nav2 finish initializing, and then run **Terminal 2** from the **exact same world section** so coordinates, map, and patrol waypoints match automatically. *(Tip: pass `safety_zone:=py`, `safety_zone:=cpp`, or `safety_zone:=none` for Pure Nav2 mode.)*
+
+> [!CAUTION]
+> **Clean Up Processes Before Switching Worlds or Simulators**
+>
+> Always stop Terminal 1 (`Ctrl+C`) and run the Post-Milestone Cleanup (`killall -9 gzserver gzclient rviz2 ruby parameter_bridge ...`) before switching between `nav_challenge`, `maze_world`, and `obstacle_world` (or between `classic`, `gz`, and `ign`). Lingering `/clock` or Nav2 nodes cause TF desync and costmap failures.
+
+> [!NOTE]
+> **Wait for AMCL & Nav2 Before Running Terminal 2 (and Normal `rviz2` `Ctrl+C` Output)**
+>
+> - **Wait Before Sending Goals**: Wait until RViz2 displays the loaded map and green robot footprint before starting Terminal 2 or clicking **Nav2 Goal**. Sending a goal mid-startup can hit a known ROS 2 Humble `nav2_rviz_plugins` freeze (`futex_wait_queue`)—if `rviz2` ever hangs on `Ctrl+C`, clear it with `killall -9 rviz2`.
+> - **Harmless `rviz2` Shutdown Log on `Ctrl+C`**: Launch files enforce a 2-second `sigterm_timeout` on `rviz2` so stuck `nav2_rviz_plugins` panels do not hang shutdown. Seeing `[ERROR] [rviz2]: failed to terminate '2' seconds after receiving 'SIGINT', escalating to 'SIGTERM'` or `exit code -11` after pressing `Ctrl+C` is **normal and harmless**.
+
+### 1️⃣ World 1: `nav_challenge` (Navigation Challenge World — Default)
+
+#### Terminal 1 — Launch Bringup on `nav_challenge` (Pick One Simulator)
+##### 1. Gazebo Classic (`sim:=classic`)
+* **Python Safety Zone (`safety_zone:=py`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=maze_world safety_zone:=py
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=nav_challenge safety_zone:=py
 ```
-
-##### Option 1B: Gazebo Classic + Maze World + C++ Safety Zone
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=maze_world safety_zone:=cpp
-```
-
-##### Option 1C: Gazebo Classic + Obstacle World + Python Safety Zone
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=obstacle_world safety_zone:=py
-```
-
-##### Option 1D: Gazebo Classic + Navigation Challenge World + C++ Safety Zone
+* **C++ Safety Zone (`safety_zone:=cpp`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
 ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=nav_challenge safety_zone:=cpp
 ```
-
----
-
-### 2️⃣ Ignition Gazebo (Ignition Fortress)
-##### Option 2A: Ignition Gazebo + Maze World + Python Safety Zone
+* **Pure Nav2 Mode (`safety_zone:=none`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=maze_world safety_zone:=py
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=nav_challenge safety_zone:=none
 ```
 
-##### Option 2B: Ignition Gazebo + Maze World + C++ Safety Zone
+##### 2. Modern Gazebo / Gz Sim (`sim:=gz`)
+* **Python Safety Zone (`safety_zone:=py`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=maze_world safety_zone:=cpp
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=nav_challenge safety_zone:=py
 ```
-
-##### Option 2C: Ignition Gazebo + Obstacle World + Python Safety Zone
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=obstacle_world safety_zone:=py
-```
-
-##### Option 2D: Ignition Gazebo + Navigation Challenge World + C++ Safety Zone
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=nav_challenge safety_zone:=cpp
-```
-
----
-
-### 3️⃣ Modern Gazebo (Gazebo Harmonic / Gz Sim)
-##### Option 3A: Modern Gazebo + Maze World + Python Safety Zone
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=maze_world safety_zone:=py
-```
-
-##### Option 3B: Modern Gazebo + Maze World + C++ Safety Zone
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=maze_world safety_zone:=cpp
-```
-
-##### Option 3C: Modern Gazebo + Obstacle World + Python Safety Zone
-```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=obstacle_world safety_zone:=py
-```
-
-##### Option 3D: Modern Gazebo + Navigation Challenge World + C++ Safety Zone
+* **C++ Safety Zone (`safety_zone:=cpp`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
 ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=nav_challenge safety_zone:=cpp
 ```
-
----
-
-### 4️⃣ Pure Nav2 Autonomous Mode (Collision Avoidance Managed Exclusively by Nav2 Costmaps)
-*Use `safety_zone:=none` to delegate real-time collision avoidance entirely to the Nav2 local costmap and trajectory controller without reactive twist_mux velocity overrides:*
-
-##### Option 4A: Pure Nav2 + Gazebo Classic + Maze World
+* **Pure Nav2 Mode (`safety_zone:=none`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=maze_world safety_zone:=none
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=nav_challenge safety_zone:=none
 ```
 
-##### Option 4B: Pure Nav2 + Gazebo Classic + Obstacle World
+##### 3. Ignition Gazebo / Fortress (`sim:=ign`)
+* **Python Safety Zone (`safety_zone:=py`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=obstacle_world safety_zone:=none
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=nav_challenge safety_zone:=py
 ```
-
-##### Option 4C: Pure Nav2 + Ignition Gazebo + Navigation Challenge
+* **C++ Safety Zone (`safety_zone:=cpp`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=nav_challenge safety_zone:=cpp
+```
+* **Pure Nav2 Mode (`safety_zone:=none`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
 ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=nav_challenge safety_zone:=none
 ```
 
-##### Option 4D: Pure Nav2 + Modern Gazebo + Maze World
+#### Terminal 2 — Dispatch Mission on `nav_challenge`
+* **Option A: Interactive RViz2 GUI (`Nav2 Goal`)** — Click **"Nav2 Goal"** in RViz2, click navigable free space, drag the heading arrow, and release.
+* **Option B: Universal Interactive Bridge (`plan_and_follow.py` — click `2D Goal Pose` in RViz2)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath
+```
+* **Option C: One-Shot Coordinate Trip (`nav_challenge`, $x=1.0, y=0.5$)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 1.0 0.5
+```
+* **Option D: Programmatic Waypoint Patrol (`waypoint_follower.py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_navigation waypoint_follower.py nav_challenge
+```
+* **Option E: Single Destination Pose (`nav_to_pose.py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_navigation nav_to_pose.py nav_challenge
+```
+* **Option F: Continuous Perimeter Patrol Loop (`patrol_loop.py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_navigation patrol_loop.py nav_challenge
+```
+
+---
+
+### 2️⃣ World 2: `maze_world` (Maze Corridor World)
+
+#### Terminal 1 — Launch Bringup on `maze_world` (Pick One Simulator)
+##### 1. Gazebo Classic (`sim:=classic`)
+* **Python Safety Zone (`safety_zone:=py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=maze_world safety_zone:=py
+```
+* **C++ Safety Zone (`safety_zone:=cpp`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=maze_world safety_zone:=cpp
+```
+* **Pure Nav2 Mode (`safety_zone:=none`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=maze_world safety_zone:=none
+```
+
+##### 2. Modern Gazebo / Gz Sim (`sim:=gz`)
+* **Python Safety Zone (`safety_zone:=py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=maze_world safety_zone:=py
+```
+* **C++ Safety Zone (`safety_zone:=cpp`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=maze_world safety_zone:=cpp
+```
+* **Pure Nav2 Mode (`safety_zone:=none`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
 ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=maze_world safety_zone:=none
 ```
 
----
+##### 3. Ignition Gazebo / Fortress (`sim:=ign`)
+* **Python Safety Zone (`safety_zone:=py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=maze_world safety_zone:=py
+```
+* **C++ Safety Zone (`safety_zone:=cpp`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=maze_world safety_zone:=cpp
+```
+* **Pure Nav2 Mode (`safety_zone:=none`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=maze_world safety_zone:=none
+```
 
-### 5️⃣ Master Mission Dispatch Options (Terminal 2 while Bringup is Active in Terminal 1)
-Once the all-in-one bringup is active, dispatch autonomous missions across all worlds and simulators using any of the following decoupled tools:
-
-##### Option 5A: Interactive Goal Dispatch via RViz2 GUI
-Click the **"Nav2 Goal"** tool in the RViz2 top toolbar, click anywhere in navigable free space, drag the arrival heading arrow, and release. Nav2 will dynamically plan and follow the trajectory.
-
-##### Option 5B: Universal Interactive Testing & Bridge Client (`plan_and_follow.py`)
-Run the universal interactive testing client to directly command the `GridBased` (A\*) planner and `FollowPath` (Regulated Pure Pursuit) controller:
+#### Terminal 2 — Dispatch Mission on `maze_world`
+* **Option A: Interactive RViz2 GUI (`Nav2 Goal`)** — Click **"Nav2 Goal"** in RViz2, click navigable free space, drag the heading arrow, and release.
+* **Option B: Universal Interactive Bridge (`plan_and_follow.py` — click `2D Goal Pose` in RViz2)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
 ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath
 ```
-
-##### Option 5C: Programmatic Waypoint Patrol (`waypoint_follower.py`)
+* **Option C: One-Shot Coordinate Trip (`maze_world`, $x=2.0, y=0.0$)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 2.0 0.0
+```
+* **Option D: Programmatic Waypoint Patrol (`waypoint_follower.py`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
 ros2 run mobile_robot_navigation waypoint_follower.py maze_world
 ```
-
-##### Option 5D: Single Destination Pose (`nav_to_pose.py`)
+* **Option E: Single Destination Pose (`nav_to_pose.py`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
 ros2 run mobile_robot_navigation nav_to_pose.py maze_world
 ```
-
-##### Option 5E: Continuous Perimeter Patrol Loop (`patrol_loop.py`)
+* **Option F: Continuous Perimeter Patrol Loop (`patrol_loop.py`)**:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
 ros2 run mobile_robot_navigation patrol_loop.py maze_world
+```
+
+---
+
+### 3️⃣ World 3: `obstacle_world` (Obstacle Avoidance World)
+
+#### Terminal 1 — Launch Bringup on `obstacle_world` (Pick One Simulator)
+##### 1. Gazebo Classic (`sim:=classic`)
+* **Python Safety Zone (`safety_zone:=py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=obstacle_world safety_zone:=py
+```
+* **C++ Safety Zone (`safety_zone:=cpp`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=obstacle_world safety_zone:=cpp
+```
+* **Pure Nav2 Mode (`safety_zone:=none`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=classic world:=obstacle_world safety_zone:=none
+```
+
+##### 2. Modern Gazebo / Gz Sim (`sim:=gz`)
+* **Python Safety Zone (`safety_zone:=py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=obstacle_world safety_zone:=py
+```
+* **C++ Safety Zone (`safety_zone:=cpp`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=obstacle_world safety_zone:=cpp
+```
+* **Pure Nav2 Mode (`safety_zone:=none`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=gz world:=obstacle_world safety_zone:=none
+```
+
+##### 3. Ignition Gazebo / Fortress (`sim:=ign`)
+* **Python Safety Zone (`safety_zone:=py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=obstacle_world safety_zone:=py
+```
+* **C++ Safety Zone (`safety_zone:=cpp`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=obstacle_world safety_zone:=cpp
+```
+* **Pure Nav2 Mode (`safety_zone:=none`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_bringup autonomous_navigation.launch.py sim:=ign world:=obstacle_world safety_zone:=none
+```
+
+#### Terminal 2 — Dispatch Mission on `obstacle_world`
+* **Option A: Interactive RViz2 GUI (`Nav2 Goal`)** — Click **"Nav2 Goal"** in RViz2, click navigable free space, drag the heading arrow, and release.
+* **Option B: Universal Interactive Bridge (`plan_and_follow.py` — click `2D Goal Pose` in RViz2)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath
+```
+* **Option C: One-Shot Coordinate Trip (`obstacle_world`, $x=1.5, y=0.0$)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_motion plan_and_follow.py GridBased FollowPath 1.5 0.0
+```
+* **Option D: Programmatic Waypoint Patrol (`waypoint_follower.py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_navigation waypoint_follower.py obstacle_world
+```
+* **Option E: Single Destination Pose (`nav_to_pose.py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_navigation nav_to_pose.py obstacle_world
+```
+* **Option F: Continuous Perimeter Patrol Loop (`patrol_loop.py`)**:
+```bash
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 run mobile_robot_navigation patrol_loop.py obstacle_world
 ```
 
 ---
@@ -12018,7 +12537,7 @@ flowchart TD
     PiEdge["🍓 Raspberry Pi 4/5 (On-Robot Platform)<br/>Ubuntu 22.04 LTS & ROS 2 Humble"]
     RPLiDARNode["📡 RPLiDAR A1/A2 Driver Node<br/>/scan (LaserScan 10 Hz)"]
     MotorNode["⚙️ Diff-Drive Serial Controller Node<br/>/odom (Odometry) & /cmd_vel"]
-    HardwareTF["📐 Static Sensor TF Publisher<br/>base_footprint -> laser_frame"]
+    HardwareTF["📐 Static Sensor TF Publisher<br/>base_footprint -> lidar_link"]
     Nav2Stack["🤖 On-Robot Nav2 Autonomous Stack<br/>AMCL Localization + Costmaps + Planners"]
 
     DevPC --> DevSSH
@@ -12073,14 +12592,14 @@ echo 'KERNEL=="ttyUSB*", MODE="0666"' | sudo tee /etc/udev/rules.d/99-robot-usb.
 sudo udevadm control --reload-rules && sudo udevadm trigger
 cd ~/ros2_autonomous_navigation_ws
 source /opt/ros/humble/setup.bash
-colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
+colcon build --symlink-install --parallel-workers 2 --cmake-args -DCMAKE_BUILD_TYPE=Release
 ```
 
 ---
 
 ### Step 11.4: Real Robot Hardware Bringup Launch File (`mobile_robot_bringup/launch/real_robot.launch.py`)
 This hardware bringup launch script orchestrates the entire onboard runtime stack on the Raspberry Pi:
-1. **Robot State Publisher**: Broadcasts URDF and transforms (`base_footprint -> base_link -> laser_frame`).
+1. **Robot State Publisher**: Broadcasts URDF and transforms (`base_footprint -> base_link -> lidar_link`).
 2. **Kinematics Controller**: Executes differential-drive inverse/forward kinematics (`diff_drive_controller`).
 3. **Serial Hardware Bridge**: Communicates over USB serial with Arduino/ESP32, publishing `/wheel_speed_commands` and reading encoder ticks (`/wheel_encoder_ticks`) and IMU telemetry (`/imu/data_raw`).
 4. **Twist Mux**: Multi-channel velocity multiplexer prioritizing emergency stop, manual joystick teleop, and autonomous Nav2 commands.
@@ -12242,7 +12761,9 @@ def generate_launch_description():
         name='rviz2',
         output='screen',
         arguments=['-d', rviz_file],
-        condition=IfCondition(LaunchConfiguration('launch_rviz'))
+        condition=IfCondition(LaunchConfiguration('launch_rviz')),
+        sigterm_timeout='2',
+        sigkill_timeout='2'
     )
 
     return LaunchDescription([
@@ -12278,7 +12799,7 @@ ros2 launch mobile_robot_bringup real_robot.launch.py
 ssh ubuntu@192.168.1.50
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch rplidar_ros rplidar_a1.launch.py serial_port:=/dev/ttyUSB0 frame_id:=laser_frame
+ros2 launch rplidar_ros rplidar_a1.launch.py serial_port:=/dev/ttyUSB0 frame_id:=lidar_link
 ```
 
 #### Terminal 3 (RPi SSH) — Manual Keyboard Teleoperation & Kinematics Verification
@@ -12286,7 +12807,7 @@ ros2 launch rplidar_ros rplidar_a1.launch.py serial_port:=/dev/ttyUSB0 frame_id:
 ssh ubuntu@192.168.1.50
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/cmd_vel_joy
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/key_vel
 ```
 
 > **Tip: Standalone Microcontroller Firmware & Telemetry Testing**:
@@ -12300,22 +12821,30 @@ ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/cmd
 > ros2 topic echo /imu/data_raw
 > ```
 
-#### Terminal 4 (RPi SSH) — Autonomous Nav2 Navigation Stack Execution
+#### Terminal 4 (RPi SSH) — Map Server & AMCL Global Localization
 ```bash
 ssh ubuntu@192.168.1.50
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_navigation navigation.launch.py map:=$HOME/ros2_autonomous_navigation_ws/src/mobile_robot_mapping/maps/nav_challenge_map.yaml use_sim_time:=false
+ros2 launch mobile_robot_localization global_localization.launch.py map:=$HOME/ros2_autonomous_navigation_ws/src/mobile_robot_mapping/maps/nav_challenge_map.yaml use_sim_time:=false
 ```
 
-#### Terminal 5 (Dev PC) — Remote RViz2 Visualization & Interactive Mission Dispatch
+#### Terminal 5 (RPi SSH) — Autonomous Nav2 Navigation Stack Execution
+```bash
+ssh ubuntu@192.168.1.50
+source /opt/ros/humble/setup.bash
+source ~/ros2_autonomous_navigation_ws/install/setup.bash
+ros2 launch mobile_robot_navigation navigation.launch.py use_sim_time:=false
+```
+
+#### Terminal 6 (Dev PC) — Remote RViz2 Visualization & Interactive Mission Dispatch
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
-ros2 launch mobile_robot_navigation rviz.launch.py
+ros2 launch mobile_robot_navigation rviz.launch.py use_sim_time:=false
 ```
 
-#### Terminal 6 (Dev PC) — Real-Time Hardware Sensor & QoS Diagnostics
+#### Terminal 7 (Dev PC) — Real-Time Hardware Sensor & QoS Diagnostics
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_autonomous_navigation_ws/install/setup.bash
@@ -12493,55 +13022,180 @@ gedit ~/ros2_autonomous_navigation_ws/Scripts/install_dependencies.sh
 # Workshop Edition for ROS 2 Mobile Robotics Workshop.
 # ==============================================================================
 
-set -e
+set -uo pipefail
 
-echo "=========================================================="
-echo "Installing Dependencies for ROS 2 Autonomous Navigation WS"
-echo "=========================================================="
-
-sudo apt update
-sudo apt install -y \
-  build-essential \
-  cmake \
-  git \
-  python3-pip \
-  python3-colcon-common-extensions \
-  python3-rosdep \
-  ros-humble-desktop \
-  ros-humble-gazebo-ros-pkgs \
-  ros-humble-ros2-control \
-  ros-humble-ros2-controllers \
-  ros-humble-gazebo-ros2-control \
-  ros-humble-twist-mux \
-  ros-humble-joy \
-  ros-humble-teleop-twist-joy \
-  ros-humble-teleop-twist-keyboard \
-  ros-humble-navigation2 \
-  ros-humble-nav2-bringup \
-  ros-humble-nav2-map-server \
-  ros-humble-nav2-amcl \
-  ros-humble-nav2-controller \
-  ros-humble-nav2-planner \
-  ros-humble-nav2-behaviors \
-  ros-humble-nav2-bt-navigator \
-  ros-humble-nav2-lifecycle-manager \
-  ros-humble-nav2-rviz-plugins \
-  ros-humble-slam-toolbox \
-  ros-humble-robot-localization \
-  ros-humble-behaviortree-cpp-v3 \
-  ros-humble-tf2-tools \
-  ros-humble-tf-transformations
-
-pip3 install transforms3d pyserial
-
-# Initialize and update rosdep if needed
-if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
-  sudo rosdep init || true
+CHECK_ONLY=0
+if [ "${1:-}" = "--check" ]; then
+  CHECK_ONLY=1
 fi
-rosdep update || true
 
-echo "✅ All dependencies installed successfully!"
+APT_UPDATE_FAILED=0
+run_apt_update() {
+  if ! sudo apt-get update; then
+    APT_UPDATE_FAILED=1
+    echo ""
+    echo "[WARNING] 'sudo apt-get update' reported repository errors (continuing with available package indexes)."
+    echo "          If you see a 404 for 'packages.ros.org/ros/ubuntu' (an old ROS 1 repo),"
+    echo "          remove or disable that ROS 1 entry in /etc/apt/sources.list* and re-run."
+    echo ""
+  fi
+}
 
+[ "$CHECK_ONLY" -eq 0 ] && echo "=========================================================="
+[ "$CHECK_ONLY" -eq 0 ] && echo "Installing Dependencies for ROS 2 Autonomous Navigation WS"
+[ "$CHECK_ONLY" -eq 0 ] && echo "=========================================================="
+
+# Check base ROS 2 Humble installation cleanly
+if [ ! -f /opt/ros/humble/setup.bash ]; then
+  echo "[ERROR] /opt/ros/humble/setup.bash not found."
+  echo "        Install ROS 2 Humble first: https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debians.html"
+  exit 1
+fi
+
+REQUIRED_APT_PACKAGES=(
+  build-essential
+  cmake
+  git
+  python3-pip
+  python3-colcon-common-extensions
+  python3-rosdep
+  ros-humble-desktop
+  ros-humble-ros2cli-common-extensions
+  ros-humble-gazebo-ros-pkgs
+  ros-humble-ros-gz-sim
+  ros-humble-ros-gz-bridge
+  ros-humble-ros2-control
+  ros-humble-ros2-controllers
+  ros-humble-gazebo-ros2-control
+  ros-humble-xacro
+  ros-humble-robot-state-publisher
+  ros-humble-joint-state-publisher
+  ros-humble-urdfdom
+  ros-humble-twist-mux
+  ros-humble-joy
+  ros-humble-teleop-twist-joy
+  ros-humble-teleop-twist-keyboard
+  ros-humble-navigation2
+  ros-humble-nav2-bringup
+  ros-humble-nav2-map-server
+  ros-humble-nav2-amcl
+  ros-humble-nav2-controller
+  ros-humble-nav2-planner
+  ros-humble-nav2-behaviors
+  ros-humble-nav2-bt-navigator
+  ros-humble-nav2-lifecycle-manager
+  ros-humble-nav2-rviz-plugins
+  ros-humble-slam-toolbox
+  ros-humble-robot-localization
+  ros-humble-behaviortree-cpp-v3
+  ros-humble-tf2-tools
+  ros-humble-tf-transformations
+)
+
+MISSING_APT=()
+for pkg in "${REQUIRED_APT_PACKAGES[@]}"; do
+  if dpkg -s "$pkg" &>/dev/null; then
+    [ "$CHECK_ONLY" -eq 0 ] && echo "  [OK] $pkg"
+  else
+    echo "  [MISSING] $pkg"
+    MISSING_APT+=("$pkg")
+  fi
+done
+
+MISSING_PY_PKGS=()
+if ! python3 -c "import transforms3d" &>/dev/null; then
+  MISSING_PY_PKGS+=("transforms3d")
+  echo "  [MISSING] python3 package: transforms3d"
+elif [ "$CHECK_ONLY" -eq 0 ]; then
+  echo "  [OK] python3 package: transforms3d"
+fi
+if ! python3 -c "import serial" &>/dev/null; then
+  MISSING_PY_PKGS+=("pyserial")
+  echo "  [MISSING] python3 package: pyserial"
+elif [ "$CHECK_ONLY" -eq 0 ]; then
+  echo "  [OK] python3 package: pyserial"
+fi
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+  if [ ${#MISSING_APT[@]} -ne 0 ] || [ ${#MISSING_PY_PKGS[@]} -ne 0 ]; then
+    exit 1
+  fi
+  exit 0
+fi
+
+FAILED_APT=()
+if [ ${#MISSING_APT[@]} -ne 0 ]; then
+  run_apt_update
+  echo "Installing ${#MISSING_APT[@]} missing apt package(s)..."
+  if ! sudo apt-get install -y "${MISSING_APT[@]}"; then
+    echo ""
+    echo "[WARNING] Bulk apt install encountered an error. Retrying each missing package individually..."
+    for pkg in "${MISSING_APT[@]}"; do
+      if dpkg -s "$pkg" &>/dev/null; then
+        echo "  [OK] $pkg (already installed)"
+      elif sudo apt-get install -y "$pkg"; then
+        echo "  [INSTALLED] $pkg"
+      else
+        echo "  [FAILED] $pkg"
+        FAILED_APT+=("$pkg")
+      fi
+    done
+  fi
+fi
+
+FAILED_PY=()
+if [ ${#MISSING_PY_PKGS[@]} -ne 0 ]; then
+  echo "Installing missing Python package(s): ${MISSING_PY_PKGS[*]}..."
+  for py_pkg in "${MISSING_PY_PKGS[@]}"; do
+    if ! pip3 install --no-input "$py_pkg"; then
+      echo "  [FAILED] pip3 package: $py_pkg"
+      FAILED_PY+=("$py_pkg")
+    fi
+  done
+fi
+
+# Initialize and update rosdep if needed (non-fatal if offline or already configured)
+ROSDEP_WARN=0
+if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
+  if ! sudo rosdep init; then
+    ROSDEP_WARN=1
+    echo "[WARNING] 'sudo rosdep init' failed (continuing)."
+  fi
+fi
+if ! rosdep update; then
+  ROSDEP_WARN=1
+  echo "[WARNING] 'rosdep update' failed (check network/DNS if you need rosdep later)."
+fi
+
+if [ ${#FAILED_APT[@]} -ne 0 ] || [ ${#FAILED_PY[@]} -ne 0 ]; then
+  echo ""
+  echo "=========================================================="
+  echo "[ERROR] Some dependencies could not be installed automatically:"
+  for pkg in "${FAILED_APT[@]}"; do
+    echo "  - apt package: $pkg"
+  done
+  for py_pkg in "${FAILED_PY[@]}"; do
+    echo "  - pip package: $py_pkg"
+  done
+  if [ "$APT_UPDATE_FAILED" -eq 1 ]; then
+    echo "Note: 'sudo apt-get update' also had errors; check /etc/apt/sources.list* (e.g., stale ROS 1 repo) and retry."
+  fi
+  echo "You can retry manually with:"
+  if [ ${#FAILED_APT[@]} -ne 0 ]; then
+    echo "  sudo apt-get update && sudo apt-get install -y ${FAILED_APT[*]}"
+  fi
+  if [ ${#FAILED_PY[@]} -ne 0 ]; then
+    echo "  pip3 install ${FAILED_PY[*]}"
+  fi
+  echo "=========================================================="
+  exit 1
+fi
+
+if [ "$ROSDEP_WARN" -eq 1 ] || [ "$APT_UPDATE_FAILED" -eq 1 ]; then
+  echo "✅ Required packages are installed (with non-fatal warnings above)."
+else
+  echo "✅ All dependencies installed successfully!"
+fi
 ```
 
 ---
@@ -12613,22 +13267,30 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${WS_DIR}"
 
+# Auto-check and install missing ROS 2 / Python dependencies if needed
+if ! bash "${SCRIPT_DIR}/install_dependencies.sh" --check; then
+  echo "Missing dependencies detected — installing automatically..."
+  bash "${SCRIPT_DIR}/install_dependencies.sh"
+fi
+
+# Cap parallel C++ build jobs so low-RAM systems do not freeze
+export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+
 echo "=========================================================="
 echo "Stage 1: Building Custom Interfaces (mobile_robot_msgs)..."
 echo "=========================================================="
 source /opt/ros/humble/setup.bash
-colcon build --packages-select mobile_robot_msgs --symlink-install
+colcon build --packages-select mobile_robot_msgs --symlink-install --parallel-workers 2
 
 echo "=========================================================="
 echo "Stage 2: Building All Downstream Packages..."
 echo "=========================================================="
 source "${WS_DIR}/install/setup.bash"
-colcon build --symlink-install
+colcon build --symlink-install --parallel-workers 2
 
 echo "=========================================================="
 echo "✅ Entire Workspace Built Successfully!"
 echo "=========================================================="
-
 ```
 
 ---
@@ -12990,8 +13652,15 @@ This master troubleshooting guide addresses the most common real-world errors, r
   1. In RViz2, expand the **Map** display in the left panel. Set **Durability Policy** to **`Transient Local`** and **Reliability Policy** to **`Reliable`**.
   2. Check lifecycle status and manually transition if necessary:
      ```bash
+     source /opt/ros/humble/setup.bash
      ros2 lifecycle get /map_server
+     ```
+     ```bash
+     source /opt/ros/humble/setup.bash
      ros2 lifecycle set /map_server configure
+     ```
+     ```bash
+     source /opt/ros/humble/setup.bash
      ros2 lifecycle set /map_server activate
      ```
 
@@ -13169,13 +13838,13 @@ This master troubleshooting guide addresses the most common real-world errors, r
 
 ---
 
-#### Issue 16: Broken Static TF Frame Tree (`base_footprint -> laser_frame` Missing)
-* **Symptoms**: Costmaps refuse to update with warning `Waiting for transform laser_frame -> base_footprint`.
+#### Issue 16: Broken Static TF Frame Tree (`base_footprint -> lidar_link` Missing)
+* **Symptoms**: Costmaps refuse to update with warning `Waiting for transform lidar_link -> base_footprint`.
 * **Root Cause**: URDF robot state publisher is not running or static transform publisher was omitted from hardware launch.
 * **Detailed Diagnosis & Step-by-Step Fixes**:
   Broadcast the static transform directly:
   ```bash
-  ros2 run tf2_ros static_transform_publisher --x 0.15 --y 0.0 --z 0.12 --yaw 0 --pitch 0 --roll 0 --frame-id base_footprint --child-frame-id laser_frame
+  ros2 run tf2_ros static_transform_publisher --x 0.15 --y 0.0 --z 0.12 --yaw 0 --pitch 0 --roll 0 --frame-id base_footprint --child-frame-id lidar_link
   ```
 
 ---

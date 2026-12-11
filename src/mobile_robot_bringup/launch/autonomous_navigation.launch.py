@@ -24,12 +24,34 @@ Automatic World & Map Association:
 """
 
 import os
+import atexit
+import subprocess
+import time
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, ExecuteProcess, TimerAction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, ExecuteProcess, TimerAction, RegisterEventHandler
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+_shutdown_triggered = False
+
+
+def _on_shutdown(event, context):
+    global _shutdown_triggered
+    _shutdown_triggered = True
+
+
+def _cleanup_simulation():
+    if not _shutdown_triggered:
+        return
+    for sig in ('-TERM', '-KILL'):
+        for proc in ('gzserver', 'gzclient', 'parameter_bridge'):
+            subprocess.run(['pkill', sig, '-x', proc], capture_output=True)
+        for pattern in ('ign gazebo', 'gz sim', 'ign_gazebo', 'ruby.*ign', 'ruby.*gz'):
+            subprocess.run(['pkill', sig, '-f', pattern], capture_output=True)
+        time.sleep(0.15)
 
 
 def resolve_world_and_map(context, *args, **kwargs):
@@ -154,7 +176,9 @@ def resolve_world_and_map(context, *args, **kwargs):
             name='rviz2',
             output='screen',
             arguments=['-d', rviz_config_path],
-            parameters=[{'use_sim_time': True}]
+            parameters=[{'use_sim_time': True}],
+            sigterm_timeout='2',
+            sigkill_timeout='2'
         )
         actions.append(nav_rviz_node)
 
@@ -212,6 +236,8 @@ def generate_launch_description():
         description='Launch RViz2 Navigation visualizer'
     )
 
+    atexit.register(_cleanup_simulation)
+
     return LaunchDescription([
         declare_world_arg,
         declare_map_arg,
@@ -221,5 +247,6 @@ def generate_launch_description():
         declare_safety_zone_arg,
         declare_sim_backend_arg,
         declare_use_rviz_arg,
-        OpaqueFunction(function=resolve_world_and_map)
+        OpaqueFunction(function=resolve_world_and_map),
+        RegisterEventHandler(OnShutdown(on_shutdown=_on_shutdown))
     ])

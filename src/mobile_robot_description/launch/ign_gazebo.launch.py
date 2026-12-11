@@ -17,14 +17,35 @@ Launches Ignition Gazebo / Modern Gz Sim with:
 """
 
 import os
+import atexit
+import subprocess
+import time
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, SetEnvironmentVariable
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, SetEnvironmentVariable, RegisterEventHandler
+from launch.event_handlers import OnShutdown
 from launch.conditions import UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+_shutdown_triggered = False
+
+
+def _on_shutdown(event, context):
+    global _shutdown_triggered
+    _shutdown_triggered = True
+
+
+def _cleanup_ign_gz():
+    if not _shutdown_triggered:
+        return
+    for sig in ('-TERM', '-KILL'):
+        subprocess.run(['pkill', sig, '-x', 'parameter_bridge'], capture_output=True)
+        for pattern in ('ign gazebo', 'gz sim', 'ign_gazebo', 'ruby.*ign', 'ruby.*gz'):
+            subprocess.run(['pkill', sig, '-f', pattern], capture_output=True)
+        time.sleep(0.15)
 
 
 def generate_launch_description():
@@ -97,7 +118,9 @@ def generate_launch_description():
             '-topic', 'robot_description',
             '-name', 'four_wheel_robot',
             '-z', '0.05'
-        ]
+        ],
+        sigterm_timeout='2',
+        sigkill_timeout='2'
     )
 
     # 4. ROS-GZ Parameter Bridge (Twist, Scan, Camera, CameraInfo, IMU, Clock)
@@ -113,7 +136,9 @@ def generate_launch_description():
             '/imu/data@sensor_msgs/msg/Imu[ignition.msgs.IMU',
             '/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock',
         ],
-        parameters=[{'use_sim_time': True}]
+        parameters=[{'use_sim_time': True}],
+        sigterm_timeout='2',
+        sigkill_timeout='2'
     )
 
     # 4B. Joint State and Odometry Bridge (Only active when NOT using ros2_control to prevent TF timestamp conflicts)
@@ -127,8 +152,12 @@ def generate_launch_description():
             '/tf@tf2_msgs/msg/TFMessage[ignition.msgs.Pose_V',
         ],
         parameters=[{'use_sim_time': True}],
-        condition=UnlessCondition(LaunchConfiguration('use_ros2_control'))
+        condition=UnlessCondition(LaunchConfiguration('use_ros2_control')),
+        sigterm_timeout='2',
+        sigkill_timeout='2'
     )
+
+    atexit.register(_cleanup_ign_gz)
 
     return LaunchDescription([
         set_qt_platform,
@@ -140,4 +169,5 @@ def generate_launch_description():
         spawn_node,
         bridge_node,
         joint_states_bridge_node,
+        RegisterEventHandler(OnShutdown(on_shutdown=_on_shutdown)),
     ])

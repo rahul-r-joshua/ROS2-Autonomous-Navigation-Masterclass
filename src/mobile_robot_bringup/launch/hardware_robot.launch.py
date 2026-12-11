@@ -148,7 +148,9 @@ def generate_launch_description():
         name='rviz2',
         output='screen',
         arguments=['-d', rviz_file],
-        condition=IfCondition(LaunchConfiguration('launch_rviz'))
+        condition=IfCondition(LaunchConfiguration('launch_rviz')),
+        sigterm_timeout='2',
+        sigkill_timeout='2'
     )
 
     return LaunchDescription([

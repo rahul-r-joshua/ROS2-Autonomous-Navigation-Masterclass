@@ -16,6 +16,7 @@ Service server that receives dynamic safety thresholds for collision avoidance.
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from mobile_robot_msgs.srv import SetSafetyZone
 
 
@@ -51,11 +52,12 @@ def main(args=None):
     node = SetSafetyZoneServer()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
